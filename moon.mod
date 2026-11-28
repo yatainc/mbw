@@ -18,4 +18,6 @@ keywords = [ ]
 description = "Bitwarden headless SSH agent — read-only vault, ssh-agent socket, Touch ID unlock (macOS)"
 
 import {
+  "moonbitstack/mooncrypt@0.5.2",
+  "moonbitstack/moonseed@0.2.1",
 }

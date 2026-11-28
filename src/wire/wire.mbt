@@ -1,13 +1,20 @@
 ///| SSH wire helpers (RFC 4251 §5) for the ssh-agent protocol
+
 ///| (draft-miller-ssh-agent). All integers are big-endian u32; strings, key
+
 ///| blobs and signatures are length-prefixed byte sequences.
+
 ///|
+
 ///| M0 slice: read side only. The write side (WireBuf) lands with the
+
 ///| agent-protocol encoder in M2.
 
 ///| Read a big-endian u32 at `offset`. Returns `(value, false)` when the
-///| four bytes are not available.
-pub fn read_u32(data : FixedArray[Byte], offset : Int) -> (UInt, Bool) {
+
+///|
+/// four bytes are not available.
+pub fn read_u32(data : FixedArray[Byte], offset : Int32) -> (UInt32, Bool) {
   if offset < 0 || offset + 4 > data.length() {
     return (0U, false)
   }
@@ -19,18 +26,22 @@ pub fn read_u32(data : FixedArray[Byte], offset : Int) -> (UInt, Bool) {
 }
 
 ///| Read a length-prefixed SSH string starting at `offset`.
+
 ///| Returns `(bytes, next_offset)` — the offset just past the string — or
+
 ///| `None` when the length prefix is truncated or the declared length runs
-///| past the end of the buffer (never returns a partial string).
+
+///|
+/// past the end of the buffer (never returns a partial string).
 pub fn read_string(
   data : FixedArray[Byte],
-  offset : Int
-) -> (FixedArray[Byte], Int)? {
+  offset : Int32,
+) -> (FixedArray[Byte], Int32)? {
   if offset < 0 {
     return None
   }
   let (len, ok) = read_u32(data, offset)
-  if! ok {
+  if !ok {
     return None
   }
   let len_int = len.reinterpret_as_int()
@@ -49,6 +60,7 @@ pub fn read_string(
   Some((out, body_start + len_int))
 }
 
+///|
 test "read_u32: big-endian, in-bounds" {
   let data : FixedArray[Byte] = FixedArray::make(8, b'\x00')
   data[0] = b'\x01'
@@ -60,6 +72,7 @@ test "read_u32: big-endian, in-bounds" {
   assert_eq(v, 0x01020304U)
 }
 
+///|
 test "read_u32: out of bounds is rejected, never wrapped" {
   let data : FixedArray[Byte] = FixedArray::make(4, b'\xFF')
   let (v, ok) = read_u32(data, 4)
@@ -70,6 +83,7 @@ test "read_u32: out of bounds is rejected, never wrapped" {
   assert_eq(v2, 0U)
 }
 
+///|
 test "read_u32: max value" {
   let data : FixedArray[Byte] = FixedArray::make(4, b'\xFF')
   let (v, ok) = read_u32(data, 0)
@@ -77,6 +91,7 @@ test "read_u32: max value" {
   assert_eq(v, 0xFFFFFFFFU)
 }
 
+///|
 test "read_string: full roundtrip layout" {
   // "ssh-ed25519" (11 bytes) length-prefixed: 00 00 00 0B + body
   let body : FixedArray[Byte] = FixedArray::make(11, b'\x00')
@@ -103,12 +118,14 @@ test "read_string: full roundtrip layout" {
   assert_eq(s[10], b'9')
 }
 
+///|
 test "read_string: truncated body is rejected" {
   let data : FixedArray[Byte] = FixedArray::make(4, b'\x00')
   data[3] = b'\x20' // claims 32 bytes, none present
   assert_eq(read_string(data, 0) is None, true)
 }
 
+///|
 test "read_string: adjacent strings walk offsets" {
   // two back-to-back 1-byte strings
   let data : FixedArray[Byte] = FixedArray::make(10, b'\x00')

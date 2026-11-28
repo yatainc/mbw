@@ -1,0 +1,34 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/src/kdf"
+
+import {
+  "moonbitstack/mooncrypt/kdf/argon2",
+}
+
+// Values
+pub fn argon2_params(Int32, Int32, Int32) -> @argon2.Params
+
+pub fn derive_keys(String, String, Kdf) -> AccountKeys raise KdfError
+
+// Errors
+pub suberror KdfError {
+  ZeroIterations
+  Argon2ParamsTooSmall
+}
+
+// Types and methods
+pub(all) struct AccountKeys {
+  master_key : Bytes
+  auth_hash : Bytes
+  enc_key : Bytes
+  mac_key : Bytes
+}
+
+pub(all) enum Kdf {
+  Pbkdf2Sha256(Int32)
+  Argon2id(Int32, Int32, Int32)
+}
+
+// Type aliases
+
+// Traits

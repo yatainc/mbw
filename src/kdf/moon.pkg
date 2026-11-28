@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/encoding/hex",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitstack/mooncrypt/hash/sha2",
+  "moonbitstack/mooncrypt/kdf/argon2",
+  "moonbitstack/mooncrypt/kdf/hkdf",
+  "moonbitstack/mooncrypt/kdf/pbkdf2",
+  "moonbitstack/mooncrypt/spec",
+}
+
+pkgtype(kind: "library")

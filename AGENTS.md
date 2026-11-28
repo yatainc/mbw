@@ -124,4 +124,9 @@ cmd/mbw-se-helper Swift SE ヘルパー(darwin ビルドのみ)
 ## 8. 状態ログ
 
 - 2026-11-28: リポジトリ初期化。`src/wire`(read 側)6 テスト緑。native/wasm 両ビルド通過。
-  次は M0 T1(KDF)— `moon add moonbitstack/mooncrypt moonbitstack/moonseed` から。
+- 2026-11-28: **M0 T1 完了**。`src/kdf` — master_key(PBKDF2/Argon2id)・auth_hash・HKDF enc/mac 分割。
+  14 テスト緑(wasm+native)。オラクル: RFC ベクタ(PBKDF2 c=1、RFC 9106 Argon2id — mooncrypt 同梙のピン値)、
+  Python stdlib 合成フィクスチャ(host/gen_kdf_fixture.py)、MiB→KiB 変換単体。
+  依存追加: moonbitstack/mooncrypt@0.5.2, moonbitstack/moonseed@0.2.1。
+  次は M0 T2: EncString(type 0/2)の復号 — rbw src/cipherstring.rs が仕様。
+  実 vault fixture(ユーザーのテストアカウント)は T2 で準備する必要あり。
