@@ -45,43 +45,38 @@ moon add <pkg>                   # 依存追加(mooncakes)
 - quickcheck はコーデック往復などに使う(`moonbitlang/core/quickcheck`)
 - 依存の追加・バージョン変更は AGENTS.md この節に記録する
 
-## 4. マイルストーンと受け入れ条件
+## 4. マイルストーン(Phase P1=オフライン移植 → Phase P2=e2e)
 
-### M0 暗号スパイク
-| T | 内容 | 受け入れ条件 |
+原則: 外部サービス・ユーザーアカウントが必要な検証は Phase P2 に後置き。
+P1 はこの VM 単体で実装・検証できる全機能を先に移植する。詳細は docs/moonbit-plan.md §7。
+
+### Phase P1 — オフライン移植(この VM で完結)
+
+| T | 内容 | 受け入れ条件(外部オラクル不要) |
 |---|---|---|
-| T1 | KDF(Argon2id/PBKDF2、prelogin→master key/auth hash) | RFC 9106/8018 ベクタ + vault fixture を rbw と bit-for-bit 一致 |
-| T2 | EncString(type 0/2 AES-CBC+HMAC、鍵階層) | fixture 復号が rbw と一致 |
-| T3 | HTTP 層(core/async/http) | 録音 Vaultwarden 応答の transcript assert |
+| P1.1 ✅ | KDF | RFC ベクタ・Python 合成・変換単体(実施済) |
+| P1.2 | EncString 復号/暗号化(type 0,1,2,4,6) | openssl CLI + Python HMAC 独立フィクスチャ + 往復 |
+| P1.3 | 鍵階層(protected key・org 鍵・item key type 6) | 自己生成フィクスチャ往復 + 構造単体 |
+| P1.4 | SSH wire エンコーダ・鍵 blob・公開鍵形式・fingerprint | ssh-keygen 生成物との比較(ローカル) |
+| P1.5 | ssh-agent プロトコル(サーバー側) | コーデック往復 + **ローカル e2e: ssh-add -l・ssh-keygen -Y sign/verify(allowed_signers)** |
+| P1.6 | UDS サーバ(C stub + raw_fd) | in-VM ソケット トランスクリプト |
+| P1.7 | 署名グルー(Ed25519/RSA-SHA2) | ssh-keygen -Y verify(ローカル) |
+| P1.8 | vault JSON モデル・sync 応答パース | 手作り fixture |
+| P1.9 | API リクエスト構築・応答パース | handcrafted fixture(実呼び出しは P2) |
+| P1.10 | 設定 + CLI スケルトン | --help・パース・終了コード |
+| P1.11 | デーモン状態機械 + control socket | ローカルソケット + モック時計 |
+| P1.12 | ポリシー・承認キュー・監査ログ | 純ロジック単体 |
+| P1.13 | ECIES(Touch ID 暗号コア)+ Swift ヘルパー実装 | ECIES 往復(決定的)。Swift は P2 で実機 |
+| P1.14 | nix パッケージ(Linux)+ darwin 分岐 | Linux ビルド・wrap 検証 |
 
-### M1 ログイン〜鍵取得
-| T | 内容 | 受け入れ条件 |
+### Phase P2 — e2e(ユーザー入力が必要。P1 完了後に一括)
+
+| T | 内容 | 前提 |
 |---|---|---|
-| T4 | identity token(API key + TOTP) | 実 Vaultwarden で token 取得 |
-| T5 | sync + SSH 鍵アイテム復号 | `mbw get sshkey <name> --raw` ≡ `rbw get --field=private_key` |
-| T6 | バージョン広告 | Vaultwarden の SSH 鍵 gating を通過 |
-
-### M2 ssh-agent
-| T | 内容 | 受け入れ条件 |
-|---|---|---|
-| T7 | UDS(C stub)+ raw_fd ストリーム | listen/accept トランスクリプト byte 比較 |
-| T8 | エージェントプロトコル(list/sign) | `ssh-add -l` / `ssh-add -T` が通る |
-| T9 | 署名(Ed25519/RSA-SHA2) | `ssh-keygen -Y sign` → GitHub Verified、`ssh -T git@github.com` 成功 |
-| T10 | 監査ログ | 全要求を記録(peer: unknown) |
-
-### M3 daemon UX + Touch ID + 導入(Mac)
-| T | 内容 | 受け入れ条件 |
-|---|---|---|
-| T11 | control socket(unlock/refresh/lock/status) | 動作 |
-| T12 | lock_timeout + ポリシー + approve | ポリシー外は保留→`approve <id>` で解決、監査記録 |
-| T13 | nix darwin ビルド | flake + TLS(libssl)の darwin 検証 |
-| T14 | Swift SE ヘルパー | 実 Mac で SE 鍵生成・ECDH 動作 |
-| T15 | ECIES ラップ | wrap/unwrap 往復の決定的単体テスト(VM 可) |
-| T16 | Touch ID 統合 | lock 失効→指紋で再 unlock、再起動後は master password |
-| T17 | dogfooding | Mac の git 署名が mbw + Verified、日常 unlock が指紋完結 |
-
-### M4(MVP 後)
-MCP インターフェース(アクションのみ・value-blind)/ `run --item`(プロセス境界注入)
+| P2.1 | 実 vault fixture との bit-for-bit | 使い捨てテストアカウント(prelogin params + protected key + cipherstring) |
+| P2.2 | 実 Vaultwarden login/sync | URL + API key + TOTP |
+| P2.3 | git 署名 → GitHub Verified | GitHub アカウント・signing key 登録 |
+| P2.4 | darwin(nix・SE ヘルパー・Touch ID・launchd)+ dogfooding | Mac |
 
 ## 5. セキュリティ不変条件(全コミットで守る)
 
@@ -124,9 +119,9 @@ cmd/mbw-se-helper Swift SE ヘルパー(darwin ビルドのみ)
 ## 8. 状態ログ
 
 - 2026-11-28: リポジトリ初期化。`src/wire`(read 側)6 テスト緑。native/wasm 両ビルド通過。
-- 2026-11-28: **M0 T1 完了**。`src/kdf` — master_key(PBKDF2/Argon2id)・auth_hash・HKDF enc/mac 分割。
-  14 テスト緑(wasm+native)。オラクル: RFC ベクタ(PBKDF2 c=1、RFC 9106 Argon2id — mooncrypt 同梙のピン値)、
-  Python stdlib 合成フィクスチャ(host/gen_kdf_fixture.py)、MiB→KiB 変換単体。
-  依存追加: moonbitstack/mooncrypt@0.5.2, moonbitstack/moonseed@0.2.1。
-  次は M0 T2: EncString(type 0/2)の復号 — rbw src/cipherstring.rs が仕様。
-  実 vault fixture(ユーザーのテストアカウント)は T2 で準備する必要あり。
+- 2026-11-28: **P1.1 完了**。`src/kdf` — master_key(PBKDF2/Argon2id)・auth_hash・HKDF enc/mac 分割。
+  14 テスト緑(wasm+native)。依存追加: mooncrypt@0.5.2, moonseed@0.2.1。
+- 2026-11-28: **計画再構成** — マイルストーンを Phase P1(オフライン移植・e2e 前に全実装)/
+  Phase P2(e2e・ユーザー入力)に分割。P1 はこの VM 単体で完結可能な全機能を対象。
+  次は **P1.2: EncString 復号・暗号化** — rbw src/cipherstring.rs が仕様、
+  openssl CLI + Python HMAC を独立フィクスチャ生成器にする。

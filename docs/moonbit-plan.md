@@ -112,46 +112,41 @@ mbw/
 
 常駐は launchd(`launchd.plist` を dotfiles 側で管理 — nix-darwin/home-manager 連携)。
 
-## 7. マイルストーン(各タスクに受け入れ条件)
+## 7. マイルストーン(再構成: Phase P1=オフライン移植 → Phase P2=e2e)
 
-### M0: 暗号スパイク(オラクル: rbw + 仕様ベクタ)※この VM で実施可能
+**原則: 外部サービス・ユーザーアカウントを必要とする検証はすべて Phase P2 に後置きし、
+P1 はこの VM だけで実装・検証できる範囲を最大化する。**
 
-| タスク | 受け入れ条件 |
-|---|---|
-| T1 KDF | RFC 9106 / RFC 8018 ベクタ + vault fixture を rbw と bit-for-bit 一致 |
-| T2 EncString | type 0/2 復号・鍵階層展開が fixture で一致 |
-| T3 HTTP 層 | 録音 Vaultwarden 応答の transcript assert |
+### Phase P1 — オフライン移植(e2e 前に全実装。この VM で完結)
 
-### M1: ログイン〜鍵取得(実 Vaultwarden + rbw)※API 部は VM でも可
+| T | 内容 | オラクル/テスト(外部不要) |
+|---|---|---|
+| P1.1 ✅ | KDF(master/auth/enc/mac) | RFC ベクタ・Python 合成・変換単体(実施済) |
+| P1.2 | **EncString 復号・暗号化**(type 0,1,2,4,6)・`iv\|ct\|mac` パース | **openssl CLI + Python HMAC の独立フィクスチャ生成器**(host/gen_encstring_fixture.py)+ 往復 |
+| P1.3 | 鍵階層(protectedSymmetricKey 復号・org 鍵 RSA-OAEP・item key type 6 ラップ解除) | 自己生成フィクスチャ(暗号側も実装し往復で検証)+ 構造単体 |
+| P1.4 | SSH wire エンコーダ(WireBuf・u32/string/mpint/bool)+ 鍵 blob・署名 blob・公開鍵テキスト形式・fingerprint(SHA256:) | 手作りフレーム + **ssh-keygen 生成物との比較(ローカル)** |
+| P1.5 | ssh-agent プロトコル(サーバー側: request identities / sign / 応答形式) | コーデック往復 + **ローカル e2e: この VM で agent を立てて `ssh-add -l`・`ssh-keygen -Y sign` + verify(allowed_signers)** |
+| P1.6 | UDS サーバ(C stub + raw_fd + accept ループ・フレーミング) | in-VM ソケット通信のトランスクリプト検証 |
+| P1.7 | 署名グルー(mooncrypt Ed25519/RSA-SHA2 → SSH 署名 blob) | `ssh-keygen -Y verify` による検証(ローカル) |
+| P1.8 | vault JSON モデル・sync 応答パース | 手作り構造 fixture(実録音は P2 で入手) |
+| P1.9 | API クライアント(prelogin/token/sync/device/refresh のリクエスト構築・応答パース) | handcrafted fixture によるパース単体(実 TLS 呼び出しは P2) |
+| P1.10 | 設定 + CLI スケルトン(全サブコマンド) | --help・設定パース・終了コード |
+| P1.11 | デーモン状態機械(locked/unlocked/lock_timeout/grant)+ control socket プロトコル | ローカルソケット + モック時計 |
+| P1.12 | ポリシー(鍵×操作)・承認キュー・監査ログ(append-only) | 純ロジック単体 |
+| P1.13 | ECIES(Touch ID 暗号コア)+ Swift SE ヘルパー実装 | ECIES 往復(決定的・固定 Source)。Swift はソースのみ(P2 で実機検証) |
+| P1.14 | nix パッケージ(Linux)+ flake の darwin 分岐 | Linux ビルド・openssl wrap 検証 |
 
-| タスク | 受け入れ条件 |
-|---|---|
-| T4 identity token(API key + TOTP) | 実 Vaultwarden で token 取得 |
-| T5 sync + SSH 鍵復号 | `mbw get sshkey <name> --raw` が rbw と一致 |
-| T6 クライアントバージョン広告 | Vaultwarden の SSH 鍵 gating を通過 |
+### Phase P2 — e2e(外部オラクル。ユーザー入力が必要)
 
-### M2: ssh-agent(標準ツールが検証器)※最終検証は Mac
+| T | 内容 | 前提(ユーザー) |
+|---|---|---|
+| P2.1 | 実 vault fixture との bit-for-bit(P1.2/3 の最終検証) | 使い捨てテストアカウント(prelogin params + protected key + cipherstring を提供) |
+| P2.2 | 実 Vaultwarden に login/sync(API key + TOTP) | Vaultwarden URL + API key |
+| P2.3 | 実 SSH 鍵 → agent → git 署名 → **GitHub Verified** | GitHub アカウント・signing key 登録 |
+| P2.4 | darwin 全般(nix build・Swift SE ヘルパー・Touch ID・launchd)+ dogfooding | Mac |
 
-| タスク | 受け入れ条件 |
-|---|---|
-| T7 UDS + RawFdStream | stub 経由の listen/accept、トランスクリプト byte 比較 |
-| T8 エージェントプロトコル | `ssh-add -l`・`ssh-add -T` が通る |
-| T9 署名 | `ssh-keygen -Y sign` → **GitHub Verified**、`ssh -T git@github.com` 成功 |
-| T10 監査ログ | 全要求を記録(peer: unknown) |
-
-### M3: daemon UX + Touch ID + 導入(Mac)
-
-| タスク | 受け入れ条件 |
-|---|---|
-| T11 control socket | `unlock`/`refresh`/`lock`/`status` が動作 |
-| T12 lock_timeout / ポリシー | ポリシー外は承認要求→`approve <id>` で保留、監査記録 |
-| T13 nix darwin ビルド | `~/nix-pkgs/mbw` flake + **TLS(libssl)の darwin 検証** |
-| T14 Swift SE ヘルパー | SE 鍵生成・ECDH が実 Mac で動作 |
-| T15 ECIES ラップ | wrap/unwrap 往復の決定的単体テスト(VM で実施可) |
-| T16 Touch ID 統合 | lock 失効→指紋で再 unlock。agent 再起動後は master password 必須 |
-| T17 dogfooding | **Mac の git 署名を mbw に切替え、日常 unlock が指紋で完結、Verified 継続** |
-
-### M4(MVP 後): MCP インターフェース(アクションのみ・value-blind)、`run --item`(プロセス境界注入)
+> P1.5/P1.7 の「ローカル e2e」(ssh-add・ssh-keygen -Y verify)は外部サービス不要のため P1 分類。
+> GitHub Verified と実アカウント関連のみ P2。
 
 ## 8. リスクと対策
 
