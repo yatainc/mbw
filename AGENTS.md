@@ -69,14 +69,26 @@ P1 はこの VM 単体で実装・検証できる全機能を先に移植する�
 | P1.13 | ECIES(Touch ID 暗号コア)+ Swift ヘルパー実装 | ECIES 往復(決定的)。Swift は P2 で実機 |
 | P1.14 | nix パッケージ(Linux)+ darwin 分岐 | Linux ビルド・wrap 検証 |
 
-### Phase P2 — e2e(ユーザー入力が必要。P1 完了後に一括)
+### Phase P2L — ローカル e2e(Vaultwarden バイナリ。実アカウント不要)
+
+nixpkgs の vaultwarden(1.37.5)を 127.0.0.1+SQLite で起動し、rbw 1.15.0(nixpkgs)を
+bit-for-bit オラクルにする。テストアカウントは API 登録(ペイロード生成に mbw 自身の暗号
+実装を使う = 暗号経路を最初から行使)。SSH 鍵アイテム作成は encryptedFor 必須(#385 の適用)。
+
+| T | 内容 | 受け入れ条件 |
+|---|---|---|
+| P2L.1 | ローカル Vaultwarden 起動 + アカウント API 登録 | 登録→prelogin→login→sync が通る |
+| P2L.2 | login/sync 実動作 | token 取得・vault 取得 |
+| P2L.3 | SSH 鍵アイテム作成(encryptedFor 対応) | sync に type 5 が現れる |
+| P2L.4 | **bit-for-bit(mbw ≡ rbw)** | 同一アイテムの private_key 復号が一致 |
+| P2L.5 | 実データ agent ローカル e2e | ssh-add -l・ssh-keygen -Y verify |
+
+### Phase P2E — 外部(ユーザー入力が本当に必要なもののみ)
 
 | T | 内容 | 前提 |
 |---|---|---|
-| P2.1 | 実 vault fixture との bit-for-bit | 使い捨てテストアカウント(prelogin params + protected key + cipherstring) |
-| P2.2 | 実 Vaultwarden login/sync | URL + API key + TOTP |
-| P2.3 | git 署名 → GitHub Verified | GitHub アカウント・signing key 登録 |
-| P2.4 | darwin(nix・SE ヘルパー・Touch ID・launchd)+ dogfooding | Mac |
+| P2E.1 | git 署名 → GitHub Verified | GitHub アカウント・signing key 登録 |
+| P2E.2 | darwin(nix・SE ヘルパー・Touch ID・launchd)+ dogfooding | Mac |
 
 ## 5. セキュリティ不変条件(全コミットで守る)
 
@@ -125,3 +137,8 @@ cmd/mbw-se-helper Swift SE ヘルパー(darwin ビルドのみ)
   Phase P2(e2e・ユーザー入力)に分割。P1 はこの VM 単体で完結可能な全機能を対象。
   次は **P1.2: EncString 復号・暗号化** — rbw src/cipherstring.rs が仕様、
   openssl CLI + Python HMAC を独立フィクスチャ生成器にする。
+- 2026-11-28: **P2 を再分割** — ローカル Vaultwarden バイナリ(nixpkgs 1.37.5,
+  127.0.0.1+SQLite)による e2e を P2L として分離。**実アカウント・ユーザー入力が不要に**。
+  rbw 1.15.0(nixpkgs)をローカル bit-for-bit オラクルにする。テストアカウントは API 登録し、
+  登録ペイロードの暗号化を mbw 自身で生成。SSH 鍵アイテム作成は Vaultwarden 1.37 の
+  encryptedFor 必須(#385)に対応。残る外部依存は GitHub Verified と Mac のみ(P2E)。

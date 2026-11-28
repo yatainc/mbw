@@ -136,18 +136,27 @@ P1 はこの VM だけで実装・検証できる範囲を最大化する。**
 | P1.13 | ECIES(Touch ID 暗号コア)+ Swift SE ヘルパー実装 | ECIES 往復(決定的・固定 Source)。Swift はソースのみ(P2 で実機検証) |
 | P1.14 | nix パッケージ(Linux)+ flake の darwin 分岐 | Linux ビルド・openssl wrap 検証 |
 
-### Phase P2 — e2e(外部オラクル。ユーザー入力が必要)
+### Phase P2L — ローカル e2e(Vaultwarden バイナリ使用。実アカウント・ユーザー入力は不要)
 
-| T | 内容 | 前提(ユーザー) |
+**nixpkgs の `vaultwarden`(1.37.5)を 127.0.0.1 + SQLite で起動**し、同じ nixpkgs の
+`rbw`(1.15.0)を bit-for-bit オラクルにする。ユーザーの実サーバー・実アカウントは不要。
+
+| T | 内容 | 前提 |
 |---|---|---|
-| P2.1 | 実 vault fixture との bit-for-bit(P1.2/3 の最終検証) | 使い捨てテストアカウント(prelogin params + protected key + cipherstring を提供) |
-| P2.2 | 実 Vaultwarden に login/sync(API key + TOTP) | Vaultwarden URL + API key |
-| P2.3 | 実 SSH 鍵 → agent → git 署名 → **GitHub Verified** | GitHub アカウント・signing key 登録 |
-| P2.4 | darwin 全般(nix build・Swift SE ヘルパー・Touch ID・launchd)+ dogfooding | Mac |
+| P2L.1 | ローカル Vaultwarden 起動(SIGNUPS_ALLOWED・sqlite・DOMAIN=http://127.0.0.1:PORT)+ テストアカウント登録 | **登録ペイロード(KDF・protected key 暗号化)を mbw 自身の P1 実装で生成** — 暗号経路を登録段階から行使 |
+| P2L.2 | prelogin→login(token)→sync の実動作 | ローカルインスタンス |
+| P2L.3 | SSH 鍵アイテム作成(POST /api/ciphers) | **Vaultwarden 1.37 は `encryptedFor` 必須(#385)— テスト harness 側で送付(rbw が 422 で躓く箇所を知識として適用)** |
+| P2L.4 | **bit-for-bit: mbw の復号 ≡ rbw の復号(同一 local vault の同一アイテム)** | `rbw config set base_url http://127.0.0.1:PORT`(API key はローカルの `/api/accounts/api-key` から取得) |
+| P2L.5 | 実データでの agent ローカル e2e | P1.5 の ssh-add / ssh-keygen -Y verify を実 vault 鍵で |
 
-> P1.5/P1.7 の「ローカル e2e」(ssh-add・ssh-keygen -Y verify)は外部サービス不要のため P1 分類。
-> GitHub Verified と実アカウント関連のみ P2。
+### Phase P2E — 外部 e2e(ユーザー入力が本当に必要な残り)
 
+| T | 内容 | 前提 |
+|---|---|---|
+| P2E.1 | git 署名 → **GitHub Verified** | GitHub アカウント・signing key 登録 |
+| P2E.2 | darwin 全般(nix build・Swift SE ヘルパー・Touch ID・launchd)+ dogfooding | Mac |
+
+> 実運用(ユーザーの本番 Vaultwarden)への接続は設定の base_url 差し替えのみ。
 ## 8. リスクと対策
 
 | リスク | 対策 |
