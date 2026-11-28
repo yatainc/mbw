@@ -1,0 +1,15 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/src/wire"
+
+// Values
+pub fn read_string(FixedArray[Byte], Int32) -> (FixedArray[Byte], Int32)?
+
+pub fn read_u32(FixedArray[Byte], Int32) -> (UInt32, Bool)
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
