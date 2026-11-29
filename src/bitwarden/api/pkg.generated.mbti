@@ -7,11 +7,29 @@ import {
 }
 
 // Values
+pub const CLIENT_VERSION : String = "2025.10.0"
+
+pub const DEVICE_TYPE : Int32 = 8
+
+pub async fn login(Endpoints, String, String, String, String?, Int32?) -> TokenRes raise HttpError
+
 pub fn parse_prelogin(@json.Json) -> PreloginRes raise ApiError
 
 pub fn parse_sync(@json.Json) -> SyncData raise ApiError
 
 pub fn parse_token(@json.Json) -> TokenRes raise ApiError
+
+pub async fn prelogin(Endpoints, String) -> PreloginRes raise HttpError
+
+pub fn refresh_grant_body(String, String) -> String
+
+pub async fn sync(Endpoints, String) -> SyncData raise HttpError
+
+pub fn token_client_credentials_body(String, String, String, String) -> String
+
+pub fn token_password_grant_body(String, String, String, String?, Int32?) -> String
+
+pub fn url_encode(String) -> String
 
 // Errors
 pub suberror ApiError {
@@ -20,7 +38,18 @@ pub suberror ApiError {
   Unsupported(String)
 }
 
+pub suberror HttpError {
+  RequestFailed(String)
+  Status(Int32, String)
+  BadResponse(String)
+}
+
 // Types and methods
+pub(all) struct Endpoints {
+  api : String
+  identity : String
+}
+
 #derive(@debug.Debug)
 pub(all) struct PreloginRes {
   kdf : Int32

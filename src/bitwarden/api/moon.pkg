@@ -1,5 +1,13 @@
 import {
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
+  "moonbitlang/core/async/http",
 }
 
 pkgtype(kind: "library")
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async/http",
+  ],
+)
