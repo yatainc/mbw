@@ -92,7 +92,6 @@ async fn verify_with_openssh(dir : String, expect_ok : Bool) -> Bool {
 
 ///| Full case: write the signature, verify positive + negative.
 async fn run_case(dir : String, pubblob : Bytes, sigblob : Bytes) -> Bool {
-  let h = @sha2.hash(@utf8.encode(MESSAGE), kind = @sha2.Kind::Sha512)
   let armor = sshsig_armor(pubblob, "file", "sha512", sigblob)
   @fs.write_text(dir + "/message.txt", MESSAGE)
   @fs.write_text(dir + "/message.sig", armor)
@@ -110,15 +109,16 @@ async fn main {
   let ed_pub = prepare_key(ed_dir, "ed25519")
   let ed_priv_text = @fs.read_text(ed_dir + "/key")
   let ed_priv = try @keys.parse_openssh_private(ed_priv_text) catch {
-    e => die("ed25519: failed to parse ssh-keygen private key")
+    _ => die("ed25519: failed to parse ssh-keygen private key")
   }
   match ed_priv {
     @keys.Ed25519(seed, _a) => {
       let pubblob = ed_priv.public().to_blob()
       let h = @sha2.hash(@utf8.encode(MESSAGE), kind = @sha2.Kind::Sha512)
       let signed = sshsig_signed_blob("file", "sha512", h)
+      ignore(h)
       let sigblob = try @keys.sign_ed25519(seed, signed) catch {
-        e => die("ed25519 signing failed")
+        _ => die("ed25519 signing failed")
       }
       @fs.write_text(ed_dir + "/allowed_signers", "mbw-verify \{ed_pub}")
       if run_case(ed_dir, pubblob, sigblob) {
@@ -136,15 +136,16 @@ async fn main {
   let rsa_pub = prepare_key(rsa_dir, "rsa")
   let rsa_priv_text = @fs.read_text(rsa_dir + "/key")
   let rsa_priv = try @keys.parse_openssh_private(rsa_priv_text) catch {
-    e => die("rsa: failed to parse ssh-keygen private key")
+    _ => die("rsa: failed to parse ssh-keygen private key")
   }
   match rsa_priv {
     @keys.Rsa(n, e, d, _p, _q) => {
       let pubblob = rsa_priv.public().to_blob()
       let h = @sha2.hash(@utf8.encode(MESSAGE), kind = @sha2.Kind::Sha512)
       let signed = sshsig_signed_blob("file", "sha512", h)
+      ignore(h)
       let sigblob = try @keys.sign_rsa(n, e, d, signed, @keys.FLAG_RSA_SHA2_512) catch {
-        e => die("rsa signing failed")
+        _ => die("rsa signing failed")
       }
       @fs.write_text(rsa_dir + "/allowed_signers", "mbw-verify \{rsa_pub}")
       if run_case(rsa_dir, pubblob, sigblob) {
