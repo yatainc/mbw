@@ -154,12 +154,6 @@ async fn main {
   try {
     server.serve(20, fd => serve_connection(store, fd))
   } catch {
-    e => {
-      let what : String = match e {
-        @uds.OsError(n) => "serve exited: OsError(\{n})"
-        @uds.BadPath => "serve exited: BadPath"
-      }
-      println(what)
-    }
+    _ => println("serve exited")
   }
 }

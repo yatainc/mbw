@@ -11,7 +11,7 @@ const SE_PRIVATE_SEED : String = "518b0d2c86a995ee5f0e6e2b6b3a7c1d4e5f6a7b8c9d0e
 test "ecies: wrap/unwrap roundtrip with deterministic keys" {
   // Generate the SE public key from the seed
   let se_public = try @ecdh.public(unhex(SE_PRIVATE_SEED), curve = @curve.P256) catch {
-    e => abort("se pubkey failed")
+    _ => abort("se pubkey failed")
   }
   // The user key (64 bytes: enc 32 || mac 32)
   let user_key = unhex(
@@ -22,22 +22,22 @@ test "ecies: wrap/unwrap roundtrip with deterministic keys" {
   let eph_seed = unhex("1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30")
   // Wrap
   let wrapped = try wrap_user_key(user_key, se_public, eph_seed) catch {
-    e => abort("wrap failed")
+    _ => abort("wrap failed")
   }
   // The ECDH result that the SE helper would compute
   let eph_public = try @ecdh.public(eph_seed, curve = @curve.P256) catch {
-    e => abort("eph pubkey failed")
+    _ => abort("eph pubkey failed")
   }
   let ecdh_result = try @ecdh.shared(
     unhex(SE_PRIVATE_SEED),
     eph_public,
     curve = @curve.P256,
   ) catch {
-    e => abort("ecdh failed")
+    _ => abort("ecdh failed")
   }
   // Unwrap
   let unwrapped = try unwrap_user_key(wrapped, ecdh_result) catch {
-    e => abort("unwrap failed")
+    _ => abort("unwrap failed")
   }
   assert_eq(@hex.encode(unwrapped), @hex.encode(user_key))
 }

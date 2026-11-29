@@ -41,13 +41,63 @@ pub fn parse_config(j : @json.Json) -> Config raise ConfigError {
       default
     }
   }
+  let base_url = get_str("base_url")
+  // H3 fix: http:// is only allowed for localhost (loopback).
+  // A non-local http URL means MITM can steal the auth hash.
+  if! validate_scheme(base_url) {
+    raise BadConfig(
+      "base_url must use https:// (http:// is only allowed for localhost/127.0.0.1/::1), got: \{base_url}",
+    )
+  }
   {
-    base_url: get_str("base_url"),
+    base_url,
     email: get_str("email"),
     socket_path: get_str("socket_path"),
     lock_timeout: get_int("lock_timeout", 3600),
     accept_interval_ms: get_int("accept_interval_ms", 20),
   }
+}
+
+///| H3: Reject http:// unless the host is localhost, 127.0.0.1, or ::1.
+fn validate_scheme(url : String) -> Bool {
+  let b = @utf8.encode(url)
+  // https:// prefix check
+  let https_prefix = @utf8.encode("https://")
+  if b.length() >= https_prefix.length() {
+    let mut is_match = true
+    for i = 0; i < https_prefix.length(); i = i + 1 {
+      if b[i] != https_prefix[i] {
+        is_match = false
+      }
+    }
+    if is_match {
+      return true
+    }
+  }
+  // http:// prefix check
+  let http_prefix = @utf8.encode("http://")
+  if b.length() >= http_prefix.length() {
+    let mut is_match = true
+    for i = 0; i < http_prefix.length(); i = i + 1 {
+      if b[i] != http_prefix[i] {
+        is_match = false
+      }
+    }
+    if is_match {
+      // extract the host (after "http://", up to : or /)
+      let mut host_end = http_prefix.length()
+      while host_end < b.length() && b[host_end] != b':' && b[host_end] != b'/' {
+        host_end = host_end + 1
+      }
+      let host : String = try {
+        @utf8.decode(b[http_prefix.length():host_end])
+      } catch {
+        _ => ""
+      }
+      return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    }
+  }
+  false // not http or https
 }
 
 ///| Serialize a config to JSON.

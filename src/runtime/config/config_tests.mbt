@@ -19,7 +19,7 @@ test "config: parse full" {
 
 test "config: defaults applied" {
   let c = parse_config(
-    parse_ok("{\"base_url\":\"http://x\",\"email\":\"a@b.c\",\"socket_path\":\"/tmp/a\"}"),
+    parse_ok("{\"base_url\":\"https://vault.example.com\",\"email\":\"a@b.c\",\"socket_path\":\"/tmp/a\"}"),
   )
   assert_eq(c.lock_timeout, 3600)
   assert_eq(c.accept_interval_ms, 20)

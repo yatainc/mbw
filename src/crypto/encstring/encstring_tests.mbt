@@ -158,16 +158,19 @@ test "tampered ciphertext is rejected via mac" {
 }
 
 ///|
-test "type 2 without mac decrypts without verification" {
+test "type 2 without mac is REJECTED (H4: MAC mandatory)" {
   let wire = "2." +
     @base64.encode(@hex.decode(FIXTURE_IV)) +
     "|" +
     @base64.encode(@hex.decode(FIXTURE_CT))
-  let plain = EncString::parse(wire).decrypt_symmetric(
-    @hex.decode(FIXTURE_ENC_KEY),
-    @hex.decode(FIXTURE_MAC_KEY),
-  )
-  assert_eq(@hex.encode(plain), @hex.encode(@utf8.encode(FIXTURE_PT)))
+  let outcome : String = try {
+    let _ = EncString::parse(wire)
+    "ok"
+  } catch {
+    Malformed(_) => "malformed"
+    _ => "other"
+  }
+  assert_eq(outcome, "malformed")
 }
 
 ///|

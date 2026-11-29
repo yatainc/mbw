@@ -1,5 +1,6 @@
 import {
   "mbw/mbw/src/ssh/keys",
+  "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/msg",
 }
 

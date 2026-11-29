@@ -72,19 +72,19 @@ pub fn wrap_user_key(
   let gcm = try @gcm.Gcm::new(aes) catch {
     _ => raise Crypto("GCM init failed")
   }
-  let sealed = gcm.seal(nonce = nonce, plain = user_key, aad = eph_pub)
+  let sealed_data = gcm.seal(nonce = nonce, plain = user_key, aad = eph_pub)
   let ct : Array[Byte] = []
-  for i = 0; i < sealed.length() - 16; i = i + 1 {
-    ct.push(sealed[i])
+  for i = 0; i < sealed_data.length() - 16; i = i + 1 {
+    ct.push(sealed_data[i])
   }
   let tag : Array[Byte] = []
-  for i = sealed.length() - 16; i < sealed.length(); i = i + 1 {
-    tag.push(sealed[i])
+  for i = sealed_data.length() - 16; i < sealed_data.length(); i = i + 1 {
+    tag.push(sealed_data[i])
   }
   // ciphertext includes the tag (standard GCM output)
   let ct_with_tag : Array[Byte] = []
-  for i = 0; i < sealed.length(); i = i + 1 {
-    ct_with_tag.push(sealed[i])
+  for i = 0; i < sealed_data.length(); i = i + 1 {
+    ct_with_tag.push(sealed_data[i])
   }
   {
     ephemeral_public: eph_pub,

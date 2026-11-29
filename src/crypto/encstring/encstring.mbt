@@ -107,8 +107,10 @@ pub fn EncString::parse(s : String) -> EncString raise EncStringError {
   match ty {
     2 => {
       let sub = split_ranges(b, c_lo, c_hi, b'|')
-      if sub.length() < 2 || sub.length() > 3 {
-        raise Malformed("type 2 with \{sub.length()} parts")
+      // H4 fix: MAC is mandatory — a 2-part type 2 string (no MAC)
+      // enables padding-oracle attacks via a malicious server.
+      if sub.length() != 3 {
+        raise Malformed("type 2 must have exactly 3 parts (iv|ct|mac), got \{sub.length()}")
       }
       let iv = part_b64(b, sub[0])
       let ciphertext = part_b64(b, sub[1])

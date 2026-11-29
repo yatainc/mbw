@@ -3,7 +3,7 @@
 ///| identification (macOS has no SO_PEERCRED). Unknown peers are logged.
 
 ///| What the agent is being asked to do with a key.
-pub enum Operation {
+pub(all) enum Operation {
   ///| ssh-add -l / listing identities
   ListIdentities
   ///| signing a challenge (auth or data)

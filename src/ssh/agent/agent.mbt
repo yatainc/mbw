@@ -115,3 +115,57 @@ pub fn handle_request(
     None => @msg.Failure
   }
 }
+
+///| H2 fix: policy-aware request handling. The daemon passes its policy
+///| and audit log; SignRequest is checked before signing.
+pub fn handle_request_with_policy(
+  store : AgentKeyStore,
+  policy : @policy.Policy,
+  audit : @policy.AuditLog,
+  body : Bytes
+) -> @msg.AgentResponse {
+  let req : @msg.AgentRequest? = try {
+    Some(@msg.parse_request(body))
+  } catch {
+    _ => None
+  }
+  match req {
+    Some(@msg.RequestIdentities) =>
+      @msg.IdentitiesAnswer(store.identities())
+    Some(@msg.SignRequest(key_blob, data, flags)) => {
+      // H2: check the policy before signing
+      // Find the matching key's fingerprint for the policy check
+      let fingerprint : String = find_fingerprint(store, key_blob)
+      let decision = policy.check(fingerprint, @policy.Sign)
+      match decision {
+        @policy.AutoApprove => {
+          let signature = try store.sign(key_blob, data, flags) catch { _ => b"" }
+          if signature.length() == 0 {
+            let _ = audit.record(fingerprint, "sign", "auto", "denied")
+            @msg.Failure
+          } else {
+            let _ = audit.record(fingerprint, "sign", "auto", "ok")
+            @msg.SignResponse(signature)
+          }
+        }
+        @policy.RequireApproval(request_id) => {
+          // Not yet wired to the approval queue — deny for now
+          // (fail-safe: without an approval mechanism, we refuse)
+          let _ = audit.record(fingerprint, "sign", "pending:\{request_id}", "denied")
+          @msg.Failure
+        }
+      }
+    }
+    None => @msg.Failure
+  }
+}
+
+///| Find the fingerprint of the key matching `key_blob`, or "-" if not found.
+fn find_fingerprint(store : AgentKeyStore, key_blob : Bytes) -> String {
+  for entry in store.entries {
+    if entry.key.public().to_blob() == key_blob {
+      return entry.key.public().fingerprint()
+    }
+  }
+  "-"
+}
