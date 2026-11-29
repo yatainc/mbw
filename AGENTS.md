@@ -139,7 +139,21 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   (mooncrypt はブロック整列要求で rbw より厳格 — 安全側)。
   発見: `openssl pkey -outform DER` は PKCS#1 を吐く(Bitwarden は PKCS#8)。
   次は **P1.3: 鍵階層** — rbw の identity.rs の HKDF 直接導出モデルと
-  protectedSymmetricKey の関係を actions.rs で追跡して確定する。
+  protectedSymmaticKey の関係を actions.rs で追跱して確定する。
+- 2026-11-28(第2ラウンド): **P1.3/P1.4/P1.4a/P1.5/P1.7 完了**(48 テスト緑):
+  - P1.3 vault 鍵階層(user key/private/org/item・IncorrectPassword 写像)
+  - P1.4 wire Reader/WireBuf+mpint(RFC 4251 表)、公開鍵形式・fingerprint・
+    openssh 秘密鍵コンテナ解析(学習事項: magic は 15 バイト=NUL 込み、
+    ed25519 秘密部は seed||A 64B)。オラクル: ssh-keygen 生成物の行比較・指紋一致
+  - P1.5 agent プロトコルコーデック(src/ssh/msg)
+  - P1.7 署名グルー + **SSHSIG(openssh sshsig.c から構造確定)** —
+    host/sign_verify が `ssh-keygen -Y verify` をオラクルに ed25519 と
+    rsa-sha2-512 を検証(改竄拒否含む)。SHA-1 は拒否方針
+  - モジュール名を mbw → **mbw/mbw**(2 セグメント化。.mbtx はモジュール内
+    パッケージ import を解決できないため、モジュールコードを必要とする
+    verify loop は host/<名前>/ パッケージとして実装)
+  次は **P1.6: UDS サーバ(C stub + raw_fd + accept ループ)** — ssh-add による
+  ローカル e2e まで。残り: P1.6, P1.8〜P1.14、P2L。
 - 2026-11-28: **host/ を MoonBit スクリプト(.mbtx)に統一**(ユーザー指示)。
   `moon run host/*.mbtx` で実行。smoke(verify loop #0: 実バイナリ stdout assert)、
   gen_kdf_fixture / gen_encstring_fixture(openssl を独立オラクルとし frozen 定数を照合)。
