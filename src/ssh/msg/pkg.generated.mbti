@@ -1,0 +1,43 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/mbw/src/ssh/msg"
+
+// Values
+pub const AGENT_FAILURE : Byte = 5
+
+pub const IDENTITIES_ANSWER : Byte = 12
+
+pub const REQUEST_IDENTITIES : Byte = 11
+
+pub const SIGN_REQUEST : Byte = 13
+
+pub const SIGN_RESPONSE : Byte = 14
+
+pub fn encode_response(AgentResponse) -> Bytes
+
+pub fn parse_request(Bytes) -> AgentRequest raise MsgError
+
+pub fn read_frame(Bytes, Int32) -> (Bytes, Int32)?
+
+// Errors
+pub suberror MsgError {
+  Truncated
+  UnknownType(Byte)
+  Malformed
+}
+
+// Types and methods
+pub enum AgentRequest {
+  RequestIdentities
+  SignRequest(Bytes, Bytes, UInt32)
+}
+
+pub enum AgentResponse {
+  IdentitiesAnswer(Array[(Bytes, String)])
+  SignResponse(Bytes)
+  Failure
+}
+pub fn AgentResponse::to_wire(Self) -> Bytes
+
+// Type aliases
+
+// Traits

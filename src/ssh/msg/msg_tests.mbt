@@ -19,7 +19,7 @@ test "parse_request: SIGN_REQUEST with key, data and flags" {
   w.write_u32(6U)
   let frame_body = w.bytes()
   match parse_request(frame_body) {
-    SignRequest({ key_blob, data, flags }) => {
+    SignRequest(key_blob, data, flags) => {
       assert_eq(key_blob, b"key-blob")
       assert_eq(data, b"data-to-sign")
       assert_eq(flags, 6U)
@@ -45,9 +45,7 @@ test "encode_response: FAILURE frame is length 1, type 5" {
 }
 
 test "encode/read_frame: IDENTITIES_ANSWER roundtrip" {
-  let resp = IdentitiesAnswer({
-    keys: [(b"blob-1", "comment one"), (b"blob-2", "comment two")],
-  })
+  let resp = IdentitiesAnswer([(b"blob-1", "comment one"), (b"blob-2", "comment two")])
   let frame = encode_response(resp)
   // read it back
   let (body, next) = read_frame(frame, 0).unwrap()
@@ -65,7 +63,7 @@ test "encode/read_frame: IDENTITIES_ANSWER roundtrip" {
 
 test "encode_response: SIGN_RESPONSE wraps the signature blob" {
   let sig = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x40AAAA"
-  let frame = encode_response(SignResponse({ signature: sig }))
+  let frame = encode_response(SignResponse(sig))
   let (body, _) = read_frame(frame, 0).unwrap()
   let r = @wire.Reader::of(body, pos = 1)
   assert_eq(r.read_string(), sig)

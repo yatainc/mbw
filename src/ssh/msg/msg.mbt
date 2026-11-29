@@ -25,26 +25,17 @@ pub suberror MsgError {
 pub enum AgentRequest {
   ///| SSH_AGENTC_REQUEST_IDENTITIES — no payload.
   RequestIdentities
-  ///| SSH_AGENTC_SIGN_REQUEST: key blob, data to sign, flag bits.
+  ///| SSH_AGENTC_SIGN_REQUEST: (key blob, data to sign, flag bits).
   ///| (Flags: 2 = RSA_SHA2_256, 4 = RSA_SHA2_512 — see ssh/keys/sign.)
-  SignRequest {
-    key_blob : Bytes
-    data : Bytes
-    flags : UInt
-  }
+  SignRequest(Bytes, Bytes, UInt)
 }
 
 ///| An agent response ready to encode.
 pub enum AgentResponse {
-  ///| SSH_AGENT_IDENTITIES_ANSWER: u32 n, then (string blob, string
-  ///| comment) per key.
-  IdentitiesAnswer {
-    keys : Array[(Bytes, String)]
-  }
-  ///| SSH_AGENT_SIGN_RESPONSE: string signature (string algo + sig).
-  SignResponse {
-    signature : Bytes
-  }
+  ///| SSH_AGENT_IDENTITIES_ANSWER: (blob, comment) per key.
+  IdentitiesAnswer(Array[(Bytes, String)])
+  ///| SSH_AGENT_SIGN_RESPONSE: signature blob (string algo + sig).
+  SignResponse(Bytes)
   ///| SSH_AGENT_FAILURE.
   Failure
 }
@@ -90,7 +81,7 @@ pub fn parse_request(body : Bytes) -> AgentRequest raise MsgError {
       let key_blob = try r.read_string() catch { _ => raise Malformed }
       let data = try r.read_string() catch { _ => raise Malformed }
       let flags = try r.read_u32() catch { _ => raise Malformed }
-      SignRequest({ key_blob, data, flags })
+      SignRequest(key_blob, data, flags)
     }
     other => raise UnknownType(other)
   }
@@ -101,7 +92,7 @@ pub fn encode_response(resp : AgentResponse) -> Bytes {
   let w = @wire.WireBuf::new()
   match resp {
     Failure => w.write_byte(AGENT_FAILURE)
-    IdentitiesAnswer({ keys }) => {
+    IdentitiesAnswer(keys) => {
       w.write_byte(IDENTITIES_ANSWER)
       w.write_u32(keys.length().reinterpret_as_uint())
       for (blob, comment) in keys {
@@ -109,7 +100,7 @@ pub fn encode_response(resp : AgentResponse) -> Bytes {
         w.write_string(@utf8.encode(comment))
       }
     }
-    SignResponse({ signature }) => {
+    SignResponse(signature) => {
       w.write_byte(SIGN_RESPONSE)
       w.write_string(signature)
     }
