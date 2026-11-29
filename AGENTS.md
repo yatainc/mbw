@@ -154,6 +154,15 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
     verify loop は host/<名前>/ パッケージとして実装)
   次は **P1.6: UDS サーバ(C stub + raw_fd + accept ループ)** — ssh-add による
   ローカル e2e まで。残り: P1.6, P1.8〜P1.14、P2L。
+- 2026-11-29: **P1.6 完了**。src/ssh/uds(C stub・@types.Fd を FFI で直接返す・
+  errno はリトルエンディアン 4 バイト・accept は 20ms sleep-poll、接続は
+  RawFdStream で完全 epoll 駆動)、src/ssh/agent(純粋ディスパッチャ・失敗は
+  FAILURE に写像)、cmd/mbw-agent(--socket/--key・鍵内コメント優先)。
+  **host/agent_e2e PASS**: ssh-add -l の指紋・コメント一致(transcript assert)、
+  ssh-add -T で OpenSSH が署名して検証、死んだ agent は拒否。
+  教訓: async main は async パッケージの直接 import が必須(driver)、
+  pub enum は pub(all) にしないと外部から構築不可。
+  残り: P1.8〜P1.14(vault JSON/api/CLI/daemon/policy/audit/ECIES/nix)、P2L。
 - 2026-11-28: **host/ を MoonBit スクリプト(.mbtx)に統一**(ユーザー指示)。
   `moon run host/*.mbtx` で実行。smoke(verify loop #0: 実バイナリ stdout assert)、
   gen_kdf_fixture / gen_encstring_fixture(openssl を独立オラクルとし frozen 定数を照合)。
