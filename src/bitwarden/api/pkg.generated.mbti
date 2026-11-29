@@ -1,0 +1,65 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/mbw/src/bitwarden/api"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn parse_prelogin(@json.Json) -> PreloginRes raise ApiError
+
+pub fn parse_sync(@json.Json) -> SyncData raise ApiError
+
+pub fn parse_token(@json.Json) -> TokenRes raise ApiError
+
+// Errors
+pub suberror ApiError {
+  BadResponse(String)
+  MissingField(String)
+  Unsupported(String)
+}
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct PreloginRes {
+  kdf : Int32
+  kdf_iterations : Int32
+  kdf_memory : Int32?
+  kdf_parallelism : Int32?
+}
+
+#derive(@debug.Debug)
+pub(all) struct SyncData {
+  profile : SyncProfile
+  ssh_key_entries : Array[SyncSshKeyEntry]
+}
+
+#derive(@debug.Debug)
+pub(all) struct SyncProfile {
+  key : String
+  private_key : String
+  organizations : Array[(String, String)]
+}
+
+#derive(@debug.Debug)
+pub(all) struct SyncSshKeyEntry {
+  id : String
+  name : String
+  organization_id : String?
+  key : String?
+  private_key : String?
+  public_key : String?
+  fingerprint : String?
+}
+
+#derive(@debug.Debug)
+pub(all) struct TokenRes {
+  access_token : String
+  refresh_token : String
+  key : String
+}
+
+// Type aliases
+
+// Traits

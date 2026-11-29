@@ -16,6 +16,8 @@ pub fn parse_openssh_line(String) -> (SshPublicKey, String) raise KeyError
 
 pub fn parse_openssh_private(String) -> SshPrivateKey raise KeyError
 
+pub fn parse_openssh_private_with_comment(String) -> (SshPrivateKey, String) raise KeyError
+
 pub fn sign_ed25519(Bytes, Bytes) -> Bytes raise SignError
 
 pub fn sign_rsa(Bytes, Bytes, Bytes, Bytes, UInt32) -> Bytes raise SignError
