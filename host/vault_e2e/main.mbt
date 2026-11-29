@@ -88,7 +88,7 @@ async fn main {
 
   // ---- 1. Register the test account via Python ----
   println("1. Registering test account (Python fixture)...")
-  let reg = run("python3", ["/tmp/vw-e2e/register_account.py", VW_URL], {})
+  let reg = run("python3", ["host/vault_fixture.py", VW_URL], {})
   if reg.exit_code != 0 {
     die("registration failed: \{reg.stderr_text()}")
   }
