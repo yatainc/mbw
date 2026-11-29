@@ -156,6 +156,8 @@ print(f"   Cipher created: {cipher_resp.get('id', '?')}")
 print("7. Writing fixtures...")
 with open(OUT + "/account.json", "w") as f:
     json.dump({"email": EMAIL, "password": PASSWORD, "kdf": 0, "kdfIterations": KDF_ITER, "master_key": mk.hex(), "user_key": user_key.hex()}, f)
+os.chmod(OUT + "/account.json", 0o600)  # M10: protect fixture secrets
 print(f"   {OUT}/account.json")
-print(f"   {OUT}/test_ssh_key + .pub")
+os.chmod(OUT + "/test_ssh_key", 0o600)  # M10: protect SSH private key
+print(f"   {OUT}/test_ssh_key + .pub (0600)")
 print("\nFixture complete — run: nix develop -c moon run host/vault_e2e --target native")

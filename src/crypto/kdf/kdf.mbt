@@ -53,6 +53,10 @@ pub suberror KdfError {
   ZeroIterations
   /// Argon2id memory/parallelism below the RFC 9106 floor (m_KiB >= 8 * p).
   Argon2ParamsTooSmall
+  /// M2: KDF parameters exceed sane upper bounds (DoS protection).
+  Argon2ParamsTooLarge(String)
+  /// M2: PBKDF2 iterations exceed the sane upper bound.
+  Pbkdf2TooManyIterations(String)
 }
 
 ///| The KDF salt: Bitwarden uses the lowercased, trimmed account email
@@ -122,6 +126,10 @@ pub fn derive_keys(
     Pbkdf2Sha256(iterations) => {
       if iterations < 1 {
         raise ZeroIterations
+      }
+      // M2: upper bound — Bitwarden defaults 600k, max recommended ~2M
+      if iterations > 10_000_000 {
+        raise Pbkdf2TooManyIterations("iterations: \{iterations} (max 10000000)")
       }
       @pbkdf2.key(pw, salt, sha256, rounds=iterations, len=32)
     }

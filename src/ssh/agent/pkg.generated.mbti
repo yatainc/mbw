@@ -2,12 +2,15 @@
 package "mbw/mbw/src/ssh/agent"
 
 import {
+  "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/keys",
   "mbw/mbw/src/ssh/msg",
 }
 
 // Values
 pub fn handle_request(AgentKeyStore, Bytes) -> @msg.AgentResponse
+
+pub fn handle_request_with_policy(AgentKeyStore, @policy.Policy, @policy.AuditLog, Bytes) -> @msg.AgentResponse
 
 // Errors
 pub suberror AgentError {

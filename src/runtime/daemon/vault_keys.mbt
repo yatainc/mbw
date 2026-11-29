@@ -10,40 +10,61 @@ pub struct VaultKey {
 ///| Load SSH keys from a sync response, decrypting with the vault keys.
 ///| Requires the agent to already be unlocked (the vault key hierarchy
 ///| must be available).
+pub(all) struct LoadSshKeysResult {
+  keys : Array[VaultKey]
+  ///| (cipher_id, reason) for each entry that failed to decrypt (M5).
+  failed : Array[(String, String)]
+}
+
 pub fn load_ssh_keys(
   sync : @api.SyncData,
   vault_keys : @vault.VaultKeys
-) -> Array[VaultKey] {
+) -> LoadSshKeysResult {
   let out : Array[VaultKey] = []
+  let failed : Array[(String, String)] = []
   for entry in sync.ssh_key_entries {
     let private_key_enc = match entry.private_key {
       Some(k) => k
-      None => continue
+      None => {
+        failed.push((entry.id, "no private key"))
+        continue
+      }
     }
-    // Determine the governing key set: item key > org key > user key
     let keyset = try {
       @vault.keys_for_cipher(vault_keys, entry.organization_id, entry.key)
     } catch {
-      _ => continue // can't decrypt this entry — skip it
+      _ => {
+        failed.push((entry.id, "key hierarchy failure"))
+        continue
+      }
     }
-    // Decrypt the private key
     let private_key_text = try {
       let cs = @encstring.EncString::parse(private_key_enc)
       cs.decrypt_symmetric(keyset.enc_key, keyset.mac_key)
     } catch {
-      _ => continue
+      _ => {
+        failed.push((entry.id, "decryption failed"))
+        continue
+      }
     }
-    // Parse the OpenSSH private key
-    let text = try @utf8.decode(private_key_text) catch { _ => continue }
+    let text = try @utf8.decode(private_key_text) catch {
+      _ => {
+        failed.push((entry.id, "invalid UTF-8"))
+        continue
+      }
+    }
     let key_var = try {
       @keys.parse_openssh_private_with_comment(text)
     } catch {
-      _ => continue
+      _ => {
+        failed.push((entry.id, "not an OpenSSH private key"))
+        continue
+      }
     }
     let (key, comment) = key_var
     out.push({ priv_: key, comment })
   }
-  out
+  { keys: out, failed }
 }
 
 ///| Bridge to the agent's key store.

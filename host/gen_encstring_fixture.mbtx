@@ -126,3 +126,34 @@ async fn main {
 fn unhex(s : String) -> Bytes {
   try @hex.decode(s) catch { _ => abort("malformed fixture hex") }
 }
+
+///| M7: regenerate the RSA-OAEP fixture (same key as encstring_tests).
+///| Run: nix develop -c moon run host/gen_encstring_fixture.mbtx
+async fn regenerate_rsa() -> Unit {
+  // Generate a fresh RSA key
+  let dir = "/tmp/mbw_rsa_gen"
+  let _ = @process.run("rm", ["-rf", dir], stdout = @process.Collect, stderr = @process.Collect)
+  let _ = @process.run("mkdir", ["-p", dir], stdout = @process.Collect, stderr = @process.Collect)
+  let r = @process.run("openssl", ["genpkey", "-algorithm", "RSA",
+    "-pkeyopt", "rsa_keygen_bits:2048", "-out", dir + "/key.pem"],
+    stdout = @process.Collect, stderr = @process.Collect)
+  if r.exit_code != 0 {
+    println("FAIL: openssl genpkey: \{r.stderr_text()}")
+    return
+  }
+  // PKCS#8 DER
+  let der_r = @process.run("openssl", ["pkey", "-in", dir + "/key.pem",
+    "-outform", "DER", "-out", dir + "/key.der"],
+    stdout = @process.Collect, stderr = @process.Collect)
+  if der_r.exit_code != 0 {
+    println("FAIL: openssl pkey: \{der_r.stderr_text()}")
+    return
+  }
+  // OAEP-SHA1 encrypt
+  let _ = @process.run("bash", ["-c",
+    "echo -n 'org key secret' | openssl pkeyutl -encrypt -inkey " + dir +
+    "/key.pem -pubin -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha1 -pkeyopt rsa_mgf1_md:sha1 -out " + dir + "/ct.bin"],
+    stdout = @process.Collect, stderr = @process.Collect)
+  println("RSA fixture: see \{dir}/key.der and \{dir}/ct.bin")
+  println("Update RSA_PKCS8_DER and ct in encstring_tests + vault_tests with these values")
+}

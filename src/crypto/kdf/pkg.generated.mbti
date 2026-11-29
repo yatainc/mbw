@@ -14,6 +14,8 @@ pub fn derive_keys(String, String, Kdf) -> AccountKeys raise KdfError
 pub suberror KdfError {
   ZeroIterations
   Argon2ParamsTooSmall
+  Argon2ParamsTooLarge(String)
+  Pbkdf2TooManyIterations(String)
 }
 
 // Types and methods

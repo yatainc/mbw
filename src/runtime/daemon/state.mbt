@@ -9,7 +9,9 @@ pub(all) struct DaemonState {
   mut vault_keys : @vault.VaultKeys?
   ///| The loaded SSH key entries (empty when locked).
   mut ssh_keys : Array[VaultKey]
-  ///| Seconds since epoch when the vault was unlocked (0 = never).
+  ///| Milliseconds since epoch when the vault was unlocked (0 = never).
+  ///| M4 fix: @env.now() returns ms, not seconds. lock_timeout is in
+  ///| seconds, so we compare with lock_timeout * 1000.
   mut unlocked_at : Int
   ///| Lock timeout in seconds (0 = never auto-lock).
   lock_timeout : Int
@@ -40,11 +42,11 @@ pub fn DaemonState::unlock(
   self.vault_keys = Some(vault_keys)
   self.ssh_keys = ssh_keys
   self.locked = false
-  self.unlocked_at = @env.now().to_int()
+  self.unlocked_at = @env.now().to_int() // milliseconds
   let _ = self.audit.record("-", "unlock", "system", "ok")
 }
 
-///| Lock: wipe key material from memory.
+///| Lock: drop references to key material (M6: GC language — cannot zero).
 pub fn DaemonState::lock(self : DaemonState) -> Unit {
   self.vault_keys = None
   self.ssh_keys = []
@@ -57,8 +59,10 @@ pub fn DaemonState::check_timeout(self : DaemonState) -> Unit {
   if self.locked || self.lock_timeout == 0 {
     return
   }
-  let now = @env.now().to_int()
-  if now - self.unlocked_at > self.lock_timeout {
+  let now_ms = @env.now().to_int()
+  let elapsed_ms = now_ms - self.unlocked_at
+  let timeout_ms = self.lock_timeout * 1000
+  if elapsed_ms > timeout_ms {
     self.lock()
   }
 }

@@ -33,10 +33,16 @@ fn sha256() -> () -> &@spec.Hash {
 }
 
 ///| Derive the AES-256-GCM key from the ECDH shared secret.
-///| HKDF-SHA256 with the ephemeral public key as info (domain separation).
-fn derive_aes_key(shared_secret : Bytes, ephemeral_public : Bytes) -> Bytes {
+///| HKDF-SHA256 with the ephemeral public key as salt (domain separation).
+///| Returns (prk, aes_key) — prk is needed for nonce derivation.
+fn derive_key_and_nonce(
+  shared_secret : Bytes,
+  ephemeral_public : Bytes
+) -> (@hkdf.Prk, Bytes, Bytes) {
   let prk = @hkdf.extract(shared_secret, sha256(), salt = ephemeral_public)
-  @hkdf.expand(prk, info = b"mbw-touchid-v1", len = 32)
+  let aes_key = @hkdf.expand(prk, info = b"mbw-touchid-v1", len = 32)
+  let nonce = @hkdf.expand(prk, info = b"mbw-touchid-nonce", len = 12)
+  (prk, aes_key, nonce)
 }
 
 ///| Wrap the 64-byte user key with a P-256 public key.
@@ -62,10 +68,9 @@ pub fn wrap_user_key(
   let shared = try @ecdh.shared(ephemeral_seed, se_public, curve = @curve.P256) catch {
     _ => raise Crypto("ECDH failed")
   }
-  // Derive the AES key
-  let aes_key = derive_aes_key(shared, eph_pub)
-  // Encrypt with AES-256-GCM
-  let nonce = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b"
+  // Derive the AES key and nonce
+  let (prk, aes_key, nonce) = derive_key_and_nonce(shared, eph_pub)
+  ignore(prk)
   let aes = try @aes.Cipher::new(aes_key) catch {
     _ => raise Crypto("AES init failed")
   }
@@ -102,7 +107,8 @@ pub fn unwrap_user_key(
   ecdh_result : Bytes
 ) -> Bytes raise BiometryError {
   // Derive the AES key (same derivation as wrap)
-  let aes_key = derive_aes_key(ecdh_result, wrapped.ephemeral_public)
+  let (_, aes_key, nonce) = derive_key_and_nonce(ecdh_result, wrapped.ephemeral_public)
+  ignore(nonce)
   // Decrypt with AES-256-GCM
   let aes = try @aes.Cipher::new(aes_key) catch {
     _ => raise Crypto("AES init failed")

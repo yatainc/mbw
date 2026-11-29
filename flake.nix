@@ -101,6 +101,13 @@
         packages = [ moonHome ] ++ (with pkgs; [
           git
           ripgrep
+          openssl
+          openssh
+          python3
+          (python3.withPackages (ps: [ ps.pycryptodome ]))
+          vaultwarden
+          rbw
+          curl
         ]);
       };
     };

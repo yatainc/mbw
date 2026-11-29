@@ -12,7 +12,7 @@ import {
 // Values
 pub fn handle_control_command(DaemonState, String) -> String
 
-pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> Array[VaultKey]
+pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> LoadSshKeysResult
 
 pub fn vault_keys_to_agent_store(Array[VaultKey]) -> @agent.AgentKeyStore
 
@@ -32,6 +32,11 @@ pub fn DaemonState::check_timeout(Self) -> Unit
 pub fn DaemonState::lock(Self) -> Unit
 pub fn DaemonState::new(Int32) -> Self
 pub fn DaemonState::unlock(Self, @vault.VaultKeys, Array[VaultKey]) -> Unit
+
+pub(all) struct LoadSshKeysResult {
+  keys : Array[VaultKey]
+  failed : Array[(String, String)]
+}
 
 pub struct VaultKey {
   priv_ : @keys.SshPrivateKey
