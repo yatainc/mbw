@@ -1,0 +1,43 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/mbw/src/runtime/daemon"
+
+import {
+  "mbw/mbw/src/bitwarden/api",
+  "mbw/mbw/src/bitwarden/vault",
+  "mbw/mbw/src/runtime/policy",
+  "mbw/mbw/src/ssh/agent",
+  "mbw/mbw/src/ssh/keys",
+}
+
+// Values
+pub fn handle_control_command(DaemonState, String) -> String
+
+pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> Array[VaultKey]
+
+pub fn vault_keys_to_agent_store(Array[VaultKey]) -> @agent.AgentKeyStore
+
+// Errors
+
+// Types and methods
+pub(all) struct DaemonState {
+  mut locked : Bool
+  mut vault_keys : @vault.VaultKeys?
+  mut ssh_keys : Array[VaultKey]
+  mut unlocked_at : Int32
+  lock_timeout : Int32
+  policy : @policy.Policy
+  audit : @policy.AuditLog
+}
+pub fn DaemonState::check_timeout(Self) -> Unit
+pub fn DaemonState::lock(Self) -> Unit
+pub fn DaemonState::new(Int32) -> Self
+pub fn DaemonState::unlock(Self, @vault.VaultKeys, Array[VaultKey]) -> Unit
+
+pub struct VaultKey {
+  priv_ : @keys.SshPrivateKey
+  comment : String
+}
+
+// Type aliases
+
+// Traits

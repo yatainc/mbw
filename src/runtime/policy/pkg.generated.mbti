@@ -1,0 +1,56 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/mbw/src/runtime/policy"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn reset_request_counter() -> Unit
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct AuditEvent {
+  seq : Int32
+  timestamp : Int32
+  key : String
+  action : String
+  approval : String
+  result : String
+}
+pub fn AuditEvent::to_line(Self) -> String
+
+pub(all) struct AuditLog {
+  events : Array[AuditEvent]
+  mut seq : Int32
+}
+pub fn AuditLog::new() -> Self
+pub fn AuditLog::record(Self, String, String, String, String) -> AuditEvent
+
+pub enum Operation {
+  ListIdentities
+  Sign
+}
+
+pub(all) struct Policy {
+  entries : Array[PolicyEntry]
+}
+pub fn Policy::allow(Self, String, String) -> Unit
+pub fn Policy::check(Self, String, Operation) -> PolicyDecision
+pub fn Policy::new() -> Self
+
+pub enum PolicyDecision {
+  AutoApprove
+  RequireApproval(String)
+}
+
+pub(all) struct PolicyEntry {
+  key_fingerprint : String
+  operation : String
+}
+
+// Type aliases
+
+// Traits

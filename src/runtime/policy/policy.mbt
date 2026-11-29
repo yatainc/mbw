@@ -1,0 +1,136 @@
+///| Approval policy + audit log (P1.12). Pure logic — the agent-ux.md
+///| design: policy is (key fingerprint × operation), no peer process
+///| identification (macOS has no SO_PEERCRED). Unknown peers are logged.
+
+///| What the agent is being asked to do with a key.
+pub enum Operation {
+  ///| ssh-add -l / listing identities
+  ListIdentities
+  ///| signing a challenge (auth or data)
+  Sign
+}
+
+///| The outcome of a policy check.
+pub enum PolicyDecision {
+  ///| The operation is auto-approved by the policy.
+  AutoApprove
+  ///| The operation requires explicit user approval (queued for the
+  ///| `approve` command).
+  RequireApproval(String)
+}
+
+///| An approval policy entry: auto-approve a specific key for a specific
+///| operation.
+pub(all) struct PolicyEntry {
+  ///| The key's SHA256 fingerprint (SHA256:xxx form), or "*" for any key.
+  key_fingerprint : String
+  ///| Which operation this entry covers.
+  operation : String
+}
+
+///| The agent's policy.
+pub(all) struct Policy {
+  entries : Array[PolicyEntry]
+}
+
+pub fn Policy::new() -> Policy {
+  { entries: [] }
+}
+
+///| Add an auto-approve rule.
+pub fn Policy::allow(
+  self : Policy,
+  key_fingerprint : String,
+  operation : String
+) -> Unit {
+  self.entries.push({ key_fingerprint, operation })
+}
+
+///| Check a request against the policy. Returns AutoApprove if any rule
+///| matches, RequireApproval with a fresh request id otherwise.
+pub fn Policy::check(
+  self : Policy,
+  key_fingerprint : String,
+  operation : Operation
+) -> PolicyDecision {
+  let op_str : String = match operation {
+    ListIdentities => "list"
+    Sign => "sign"
+  }
+  for entry in self.entries {
+    if (entry.key_fingerprint == "*" || entry.key_fingerprint == key_fingerprint) &&
+      (entry.operation == "*" || entry.operation == op_str) {
+      return AutoApprove
+    }
+  }
+  RequireApproval("req-\{next_request_id()}")
+}
+
+let request_counter : @ref.Ref[Int] = { val: 0 }
+
+fn next_request_id() -> String {
+  request_counter.val = request_counter.val + 1
+  "\{request_counter.val}"
+}
+
+///| Test helper: reset the request counter.
+pub fn reset_request_counter() -> Unit {
+  request_counter.val = 0
+}
+
+// ---------------------------------------------------------------------------
+// Audit log
+// ---------------------------------------------------------------------------
+
+///| One audit event.
+#derive(Debug)
+pub(all) struct AuditEvent {
+  ///| Monotonic event number.
+  seq : Int
+  ///| Milliseconds since epoch (approximate).
+  timestamp : Int
+  ///| The key fingerprint (or "-" for non-key operations).
+  key : String
+  ///| "list" | "sign" | "approve" | "reject" | "unlock" | "lock"
+  action : String
+  ///| "auto" | "approved" | "rejected" | "system"
+  approval : String
+  ///| "ok" | "denied" | "error"
+  result : String
+}
+
+///| Append-only audit log. In production this writes to
+///| ~/.local/state/mbw/audit.log; in tests it's in-memory.
+pub(all) struct AuditLog {
+  events : Array[AuditEvent]
+  mut seq : Int
+}
+
+pub fn AuditLog::new() -> AuditLog {
+  { events: [], seq: 0 }
+}
+
+pub fn AuditLog::record(
+  self : AuditLog,
+  key : String,
+  action : String,
+  approval : String,
+  result : String
+) -> AuditEvent {
+  self.seq = self.seq + 1
+  let ev = {
+    seq: self.seq,
+    timestamp: @env.now().to_int(),
+    key,
+    action,
+    approval,
+    result,
+  }
+  self.events.push(ev)
+  ev
+}
+
+///| Format one event as a log line (tab-separated).
+pub fn AuditEvent::to_line(self : AuditEvent) -> String {
+  "\{self.seq}\t\{self.timestamp}\t\{self.key}\t\{self.action}\t\{self.approval}\t\{self.result}"
+}
