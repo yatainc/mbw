@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "mbw/src/crypto/kdf"
+package "mbw/mbw/src/crypto/kdf"
 
 import {
   "moonbitstack/mooncrypt/kdf/argon2",

@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "mbw/src/bitwarden/vault"
+package "mbw/mbw/src/bitwarden/vault"
 
 // Values
 pub fn keys_for_cipher(VaultKeys, String?, String?) -> KeySet raise VaultError

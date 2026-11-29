@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "mbw/src/crypto/encstring"
+package "mbw/mbw/src/crypto/encstring"
 
 import {
   "moonbitstack/moonseed",

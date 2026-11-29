@@ -6,7 +6,7 @@ import {
   "moonbitstack/mooncrypt/hash/sha2",
   "moonbitstack/mooncrypt/key",
   "moonbitstack/mooncrypt/rsa",
-  "mbw/src/crypto/encstring",
+  "mbw/mbw/src/crypto/encstring",
 }
 
 pkgtype(kind: "library")

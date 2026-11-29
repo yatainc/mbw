@@ -3,7 +3,7 @@
 //
 // Deps will be added with M0 (moonbitstack/mooncrypt, moonbitstack/moonseed).
 
-name = "mbw"
+name = "mbw/mbw"
 
 version = "0.1.0"
 

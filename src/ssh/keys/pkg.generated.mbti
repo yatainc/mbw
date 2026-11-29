@@ -1,10 +1,24 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "mbw/src/ssh/keys"
+package "mbw/mbw/src/ssh/keys"
 
 // Values
+pub const FLAG_RSA_SHA2_256 : UInt32 = 2
+
+pub const FLAG_RSA_SHA2_512 : UInt32 = 4
+
+pub const SIG_ED25519 : String = "ssh-ed25519"
+
+pub const SIG_RSA_SHA2_256 : String = "rsa-sha2-256"
+
+pub const SIG_RSA_SHA2_512 : String = "rsa-sha2-512"
+
 pub fn parse_openssh_line(String) -> (SshPublicKey, String) raise KeyError
 
 pub fn parse_openssh_private(String) -> SshPrivateKey raise KeyError
+
+pub fn sign_ed25519(Bytes, Bytes) -> Bytes raise SignError
+
+pub fn sign_rsa(Bytes, Bytes, Bytes, Bytes, UInt32) -> Bytes raise SignError
 
 // Errors
 pub suberror KeyError {
@@ -12,6 +26,10 @@ pub suberror KeyError {
   UnknownKey(String)
   Malformed(String)
   Unexpected(String)
+}
+
+pub suberror SignError {
+  Unsupported(String)
 }
 
 // Types and methods

@@ -1,9 +1,11 @@
 import {
+  "moonbitstack/mooncrypt/rsa",
+  "moonbitstack/mooncrypt/sign/ed25519",
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/hex",
   "moonbitlang/core/encoding/utf8",
   "moonbitstack/mooncrypt/hash/sha2",
-  "mbw/src/ssh/wire",
+  "mbw/mbw/src/ssh/wire",
 }
 
 pkgtype(kind: "library")
