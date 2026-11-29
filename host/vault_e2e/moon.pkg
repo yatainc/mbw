@@ -1,0 +1,24 @@
+import {
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/json",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+  "mbw/mbw/src/bitwarden/api",
+  "mbw/mbw/src/bitwarden/vault",
+  "mbw/mbw/src/crypto/kdf",
+  "mbw/mbw/src/runtime/daemon",
+}
+
+options(
+  is_main: true,
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/http",
+    "moonbitlang/core/async/process",
+  ],
+)
+
+supported_targets = "-all+native"
