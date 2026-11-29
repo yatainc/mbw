@@ -177,6 +177,14 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
     が Python オラクルと bit-for-bit 一致
   * src/runtime/daemon/vault_keys.mbt — sync データからエージェント鍵ストアを構築
   59 テスト緑。残り: CLI 統合、vault-backed agent の e2e。
+- 2026-11-29: **P2L 完了 — vault_e2e PASS**。
+  Vaultwarden → login(mbw API client) → sync → unlock(mbw vault) →
+  SSH鍵ロード(mbw daemon) → mbw-agent → ssh-add -l/T(OpenSSH検証) →
+  誤パスワード拒否。全部 mbw のコードで駆動。
+  修正: deletedDate=null でcipherをスキップしない(String判定に変更)、
+  scopeは "api offline_access"(Vaultwarden要件)、e2eがfixtureを掃除しない。
+  **全オラクル緑**: 58 unit + vault_e2e + agent_e2e + sign_verify。
+  残り: P1.10-14(CLI/daemon/policy/audit/ECIES/nix)、P2E(GitHub Verified + Mac)。
 - 2026-11-28: **host/ を MoonBit スクリプト(.mbtx)に統一**(ユーザー指示)。
   `moon run host/*.mbtx` で実行。smoke(verify loop #0: 実バイナリ stdout assert)、
   gen_kdf_fixture / gen_encstring_fixture(openssl を独立オラクルとし frozen 定数を照合)。
