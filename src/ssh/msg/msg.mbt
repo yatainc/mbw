@@ -22,7 +22,7 @@ pub suberror MsgError {
 }
 
 ///| A parsed agent request.
-pub enum AgentRequest {
+pub(all) enum AgentRequest {
   ///| SSH_AGENTC_REQUEST_IDENTITIES — no payload.
   RequestIdentities
   ///| SSH_AGENTC_SIGN_REQUEST: (key blob, data to sign, flag bits).
@@ -31,7 +31,7 @@ pub enum AgentRequest {
 }
 
 ///| An agent response ready to encode.
-pub enum AgentResponse {
+pub(all) enum AgentResponse {
   ///| SSH_AGENT_IDENTITIES_ANSWER: (blob, comment) per key.
   IdentitiesAnswer(Array[(Bytes, String)])
   ///| SSH_AGENT_SIGN_RESPONSE: signature blob (string algo + sig).

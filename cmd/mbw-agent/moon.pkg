@@ -1,0 +1,24 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/types",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/raw_fd",
+  "mbw/mbw/src/ssh/agent",
+  "mbw/mbw/src/ssh/msg",
+  "mbw/mbw/src/ssh/uds",
+}
+
+options(
+  is_main: true,
+  "allow-experimental-packages": [
+    "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/raw_fd",
+    "moonbitlang/core/async",
+  "moonbitlang/core/async/types",
+    "moonbitlang/core/async",
+  ],
+)
+
+supported_targets = "-all+native"

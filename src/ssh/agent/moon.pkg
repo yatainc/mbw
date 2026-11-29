@@ -1,0 +1,6 @@
+import {
+  "mbw/mbw/src/ssh/keys",
+  "mbw/mbw/src/ssh/msg",
+}
+
+pkgtype(kind: "library")

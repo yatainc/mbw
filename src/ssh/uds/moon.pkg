@@ -1,0 +1,25 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/raw_fd",
+  "moonbitlang/core/async/types",
+}
+
+pkgtype(kind: "library")
+
+options(
+  native_stub: [
+    "uds_native.c",
+  ],
+  targets: {
+    "uds.mbt": [ "native" ],
+    "uds_native_test.mbt": [ "native" ],
+  },
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+      "moonbitlang/core/async/raw_fd",
+    "moonbitlang/core/async/types",
+  ],
+)
+
+supported_targets = "-all+native"

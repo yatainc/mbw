@@ -1,5 +1,4 @@
 import {
-  "moonbitlang/core/async",
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/async/fs",
@@ -13,8 +12,7 @@ import {
 options(
   is_main: true,
   "allow-experimental-packages": [
-      "moonbitlang/core/async",
-  "moonbitlang/core/async/fs",
+      "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
   ],
 )

@@ -26,12 +26,12 @@ pub suberror MsgError {
 }
 
 // Types and methods
-pub enum AgentRequest {
+pub(all) enum AgentRequest {
   RequestIdentities
   SignRequest(Bytes, Bytes, UInt32)
 }
 
-pub enum AgentResponse {
+pub(all) enum AgentResponse {
   IdentitiesAnswer(Array[(Bytes, String)])
   SignResponse(Bytes)
   Failure
