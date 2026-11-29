@@ -7,8 +7,34 @@ pub fn read_string(FixedArray[Byte], Int32) -> (FixedArray[Byte], Int32)?
 pub fn read_u32(FixedArray[Byte], Int32) -> (UInt32, Bool)
 
 // Errors
+pub suberror WireError {
+  Truncated
+  Unexpected(String)
+}
 
 // Types and methods
+pub struct Reader {
+  data : Bytes
+  mut pos : Int32
+}
+pub fn Reader::of(Bytes) -> Self
+pub fn Reader::read_bool(Self) -> Bool raise WireError
+pub fn Reader::read_mpint(Self) -> Bytes raise WireError
+pub fn Reader::read_string(Self) -> Bytes raise WireError
+pub fn Reader::read_u32(Self) -> UInt32 raise WireError
+pub fn Reader::remaining(Self) -> Int32
+
+pub struct WireBuf {
+  data : Array[Byte]
+}
+pub fn WireBuf::bytes(Self) -> Bytes
+pub fn WireBuf::length(Self) -> Int32
+pub fn WireBuf::new() -> Self
+pub fn WireBuf::write_bool(Self, Bool) -> Unit
+pub fn WireBuf::write_byte(Self, Byte) -> Unit
+pub fn WireBuf::write_mpint(Self, Bytes) -> Unit
+pub fn WireBuf::write_string(Self, Bytes) -> Unit
+pub fn WireBuf::write_u32(Self, UInt32) -> Unit
 
 // Type aliases
 
