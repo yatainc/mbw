@@ -1,0 +1,19 @@
+import {
+    "moonbitlang/core/encoding/hex",
+  "moonbitstack/mooncrypt/kex/ecdh",
+  "moonbitstack/mooncrypt/curve",
+  "moonbitstack/mooncrypt/kdf/hkdf",
+  "moonbitstack/mooncrypt/aead/gcm",
+  "moonbitstack/mooncrypt/cipher/aes",
+  "moonbitstack/mooncrypt/hash/sha2",
+  "moonbitstack/mooncrypt/spec",
+  }
+
+pkgtype(kind: "library")
+
+options(
+  "allow-experimental-packages": [
+    "moonbitstack/mooncrypt/kex/ecdh",
+  "moonbitstack/mooncrypt/curve",
+  ],
+)
