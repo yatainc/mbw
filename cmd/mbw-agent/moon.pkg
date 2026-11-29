@@ -17,9 +17,7 @@ options(
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
     "moonbitlang/core/async/raw_fd",
-    "moonbitlang/core/async",
-  "moonbitlang/core/async/types",
-    "moonbitlang/core/async",
+    "moonbitlang/core/async/types",
   ],
 )
 

@@ -1,0 +1,10 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "mbw/mbw/src/bitwarden/api",
+  "mbw/mbw/src/bitwarden/vault",
+  "mbw/mbw/src/crypto/encstring",
+  "mbw/mbw/src/ssh/agent",
+  "mbw/mbw/src/ssh/keys",
+}
+
+pkgtype(kind: "library")
