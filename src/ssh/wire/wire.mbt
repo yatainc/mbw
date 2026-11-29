@@ -51,8 +51,6 @@ pub suberror WireError {
   ///| A length prefix runs past the end of the buffer, or a fixed-size read
   ///| is truncated.
   Truncated
-  ///| An unexpected value while parsing (magic, key type, ...).
-  Unexpected(String)
 }
 
 ///| Sequential reader over an SSH wire blob.
@@ -62,8 +60,8 @@ pub struct Reader {
 }
 
 ///| Start reading a wire blob from the beginning.
-pub fn Reader::of(data : Bytes) -> Reader {
-  { data, pos: 0 }
+pub fn Reader::of(data : Bytes, pos? : Int) -> Reader {
+  { data, pos: pos.unwrap_or(0) }
 }
 
 ///| Bytes not yet consumed.

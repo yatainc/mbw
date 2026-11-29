@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/src/ssh/keys"
+
+// Values
+pub fn parse_openssh_line(String) -> (SshPublicKey, String) raise KeyError
+
+pub fn parse_openssh_private(String) -> SshPrivateKey raise KeyError
+
+// Errors
+pub suberror KeyError {
+  Truncated
+  UnknownKey(String)
+  Malformed(String)
+  Unexpected(String)
+}
+
+// Types and methods
+pub enum SshPrivateKey {
+  Ed25519(Bytes, Bytes)
+  Rsa(Bytes, Bytes, Bytes, Bytes, Bytes)
+}
+pub fn SshPrivateKey::public(Self) -> SshPublicKey
+
+pub enum SshPublicKey {
+  Ed25519(Bytes)
+  Rsa(Bytes, Bytes)
+}
+pub fn SshPublicKey::algorithm(Self) -> String
+pub fn SshPublicKey::fingerprint(Self) -> String
+pub fn SshPublicKey::parse_blob(Bytes) -> Self raise KeyError
+pub fn SshPublicKey::to_blob(Self) -> Bytes
+pub fn SshPublicKey::to_line(Self, String) -> String
+
+// Type aliases
+
+// Traits

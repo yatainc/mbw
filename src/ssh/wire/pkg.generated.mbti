@@ -9,7 +9,6 @@ pub fn read_u32(FixedArray[Byte], Int32) -> (UInt32, Bool)
 // Errors
 pub suberror WireError {
   Truncated
-  Unexpected(String)
 }
 
 // Types and methods
@@ -17,7 +16,7 @@ pub struct Reader {
   data : Bytes
   mut pos : Int32
 }
-pub fn Reader::of(Bytes) -> Self
+pub fn Reader::of(Bytes, pos? : Int32) -> Self
 pub fn Reader::read_bool(Self) -> Bool raise WireError
 pub fn Reader::read_mpint(Self) -> Bytes raise WireError
 pub fn Reader::read_string(Self) -> Bytes raise WireError
