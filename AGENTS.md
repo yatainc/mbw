@@ -163,6 +163,20 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   教訓: async main は async パッケージの直接 import が必須(driver)、
   pub enum は pub(all) にしないと外部から構築不可。
   残り: P1.8〜P1.14(vault JSON/api/CLI/daemon/policy/audit/ECIES/nix)、P2L。
+- 2026-11-29: **P1.8 + P1.9 完了**。src/bitwarden/api — JSON モデル(prelogin/token/sync・
+  PascalCase+camelCase 両対応・SSH鍵cipher抽出)と HTTP クライアント(prelogin/login/sync、
+  form-encoded・Bearer・Bitwarden-Client-Version広告)。url_encode は RFC3986 大文字16進。
+- 2026-11-29: **P2L 準備完了 — ローカル Vaultwarden で全暗号経路を実証**。
+  * Vaultwarden 1.37.5(nixpkgs)を 127.0.0.1:8443 + SQLite で起動
+  * アカウント API 登録(send-verification-email → verification-email-clicked →
+    register/finish — SMTP なしでも token が応答本文に返る)
+  * scope は "api offline_access"(Vaultwarden は "api" 単体を拒否)
+  * sync の profile key/privateKey は **lowercase**(PascalCase ではない)
+  * cipher 作成は **encryptedFor**(profile user ID)必須 — #385 の適用
+  * 全復号チェーン(stretched master → user key → private key → SSH cipher fields)
+    が Python オラクルと bit-for-bit 一致
+  * src/runtime/daemon/vault_keys.mbt — sync データからエージェント鍵ストアを構築
+  59 テスト緑。残り: CLI 統合、vault-backed agent の e2e。
 - 2026-11-28: **host/ を MoonBit スクリプト(.mbtx)に統一**(ユーザー指示)。
   `moon run host/*.mbtx` で実行。smoke(verify loop #0: 実バイナリ stdout assert)、
   gen_kdf_fixture / gen_encstring_fixture(openssl を独立オラクルとし frozen 定数を照合)。
