@@ -1,0 +1,39 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/src/bitwarden/vault"
+
+// Values
+pub fn keys_for_cipher(VaultKeys, String?, String?) -> KeySet raise VaultError
+
+pub fn keyset_from_bytes(Bytes) -> KeySet raise VaultError
+
+pub fn unlock(KeySet, String, String, Array[(String, String)]) -> VaultKeys raise VaultError
+
+pub fn unwrap_item_key(KeySet, String) -> KeySet raise VaultError
+
+pub fn unwrap_org_key(Bytes, String) -> KeySet raise VaultError
+
+pub fn unwrap_private_key(KeySet, String) -> Bytes raise VaultError
+
+pub fn unwrap_user_key(KeySet, String) -> KeySet raise VaultError
+
+// Errors
+pub suberror VaultError {
+  IncorrectPassword
+  Malformed(String)
+}
+
+// Types and methods
+pub(all) struct KeySet {
+  enc_key : Bytes
+  mac_key : Bytes
+}
+
+pub(all) struct VaultKeys {
+  user_key : KeySet
+  private_key : Bytes
+  org_keys : Map[String, KeySet]
+}
+
+// Type aliases
+
+// Traits
