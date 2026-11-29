@@ -1,0 +1,115 @@
+----
+import {
+  "moonbitlang/core/encoding/hex",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+///| KDF composition oracle (openssl-driven).
+///| Regenerates the fixtures frozen in src/crypto/kdf/kdf_test.mbt with
+///| openssl as the independent implementation — `openssl kdf` PBKDF2 and
+///| HKDF EXPAND_ONLY — and verifies the values still match.
+///| Usage: nix develop -c moon run host/gen_kdf_fixture.mbtx
+
+const EMAIL : String = "User@Example.com " // exercises trim + lowercase
+const PASSWORD : String = "correct horse battery staple"
+const ITERATIONS : Int = 10000
+
+// Frozen values from src/crypto/kdf/kdf_test.mbt.
+const EXPECTED_MASTER : String = "d24a56b80f136deb9c2b6bca828e14020938f29effdac77aecbb4ff67628d487"
+const EXPECTED_AUTH : String = "15639699c13a848c108e831afc2e74d9727ba7b1855c5e2ae39c69d04153b256"
+const EXPECTED_ENC : String = "97b63d2ed04e60433d29ccc3aa02d4f4ae9f3aab3986fe3b74ef542f5c8e0294"
+const EXPECTED_MAC : String = "c6c63a56c2becd9e7bc0da7c74e3d6bf45dd48016429ec387519c1f5452121e4"
+
+///| openssl kdf prints "AB:CD:...\n" — strip separators, lowercase.
+fn clean_hex(raw : String) -> String {
+  let b = @utf8.encode(raw)
+  let out : Array[Byte] = []
+  for i = 0; i < b.length(); i = i + 1 {
+    let c = b[i]
+    if c == b':' || c == b'\n' || c == b'\r' {
+      // separator: drop
+    } else if c >= b'A' && c <= b'Z' {
+      out.push(c + b'\x20')
+    } else {
+      out.push(c)
+    }
+  }
+  try @utf8.decode(Bytes::from_array(out)) catch {
+    _ => abort("bad hex output from openssl")
+  }
+}
+
+async fn kdf(args : Array[String]) -> String {
+  let r = @process.run(
+    "openssl",
+    ["kdf"] + args,
+    stdout = @process.Collect,
+    stderr = @process.Collect,
+  )
+  if r.exit_code != 0 {
+    println("openssl kdf failed: \{r.stderr_text()}")
+    @env.exit(1)
+  }
+  clean_hex(r.stdout_text())
+}
+
+async fn main {
+  // rbw: KDF salt = email.trim().to_lowercase()
+  let salt = "user@example.com"
+  let pw_hex = @hex.encode(@utf8.encode(PASSWORD))
+  let master = kdf([
+    "-kdfopt", "digest:SHA256",
+    "-kdfopt", "pass:\{PASSWORD}",
+    "-kdfopt", "salt:\{salt}",
+    "-kdfopt", "iter:\{ITERATIONS}",
+    "-keylen", "32",
+    "PBKDF2",
+  ])
+  let auth = kdf([
+    "-kdfopt", "digest:SHA256",
+    "-kdfopt", "hexpass:\{master}",
+    "-kdfopt", "hexsalt:\{pw_hex}",
+    "-kdfopt", "iter:1",
+    "-keylen", "32",
+    "PBKDF2",
+  ])
+  let enc = kdf([
+    "-kdfopt", "digest:SHA256",
+    "-kdfopt", "mode:EXPAND_ONLY",
+    "-kdfopt", "hexkey:\{master}",
+    "-kdfopt", "info:enc",
+    "-keylen", "32",
+    "HKDF",
+  ])
+  let mac = kdf([
+    "-kdfopt", "digest:SHA256",
+    "-kdfopt", "mode:EXPAND_ONLY",
+    "-kdfopt", "hexkey:\{master}",
+    "-kdfopt", "info:mac",
+    "-keylen", "32",
+    "HKDF",
+  ])
+  let checks : Array[(String, String, String)] = [
+    ("master_key", master, EXPECTED_MASTER),
+    ("auth_hash", auth, EXPECTED_AUTH),
+    ("enc_key", enc, EXPECTED_ENC),
+    ("mac_key", mac, EXPECTED_MAC),
+  ]
+  let mut bad = 0
+  for (name, got, want) in checks {
+    if got != want {
+      println("FAIL \{name}:\n  openssl: \{got}\n  frozen:  \{want}")
+      bad = bad + 1
+    } else {
+      println("\{name}: \{got}")
+    }
+  }
+  if bad > 0 {
+    println("\{bad} mismatch(es) — fixtures in src/crypto/kdf/kdf_test.mbt drifted")
+    @env.exit(1)
+  }
+  println("kdf fixtures: OK — openssl oracle matches the frozen constants")
+}

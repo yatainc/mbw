@@ -58,9 +58,10 @@ test "argon2_params: MiB to KiB conversion" {
 }
 
 ///|
-test "derive_keys composition (pbkdf2): matches Python stdlib oracle" {
+test "derive_keys composition (pbkdf2): matches openssl oracle" {
   // Fixture: email "User@Example.com " (exercises trim + lowercase),
   // password "correct horse battery staple", 10000 iterations.
+  // Regenerated/verified by host/gen_kdf_fixture.mbtx (openssl).
   let keys = @kdf.derive_keys(
     "User@Example.com ",
     "correct horse battery staple",

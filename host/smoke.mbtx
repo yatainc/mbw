@@ -1,0 +1,31 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+///| Verify loop #0: run the built native binary and assert its banner.
+///| Verification happens from outside — on the binary's observable stdout,
+///| never on internal claims (docs/directory-structure.md §3).
+///| Usage: nix develop -c moon run host/smoke.mbtx
+async fn main {
+  let binary = "./_build/native/debug/build/cmd/mbw/mbw.exe"
+  let result = @process.run(
+    binary,
+    [],
+    stdout = @process.Collect,
+    stderr = @process.Collect,
+  )
+  if result.exit_code != 0 {
+    println("FAIL: exit \{result.exit_code}")
+    println("stderr: \{result.stderr_text()}")
+    @env.exit(1)
+  }
+  let out = result.stdout_text()
+  if out != "mbw 0.1.0 (pre-alpha)\n" {
+    println("FAIL: unexpected stdout: \{out}")
+    @env.exit(1)
+  }
+  println("smoke: OK — banner matches")
+}

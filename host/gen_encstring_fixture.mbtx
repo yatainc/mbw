@@ -1,0 +1,128 @@
+----
+import {
+  "moonbitlang/core/ref",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/hex",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+}
+----
+///| EncString fixture oracle (openssl-driven).
+///| Regenerates the fixtures frozen in src/crypto/encstring/encstring_tests.mbt
+///| with openssl as the independent implementation — `openssl enc` for the
+///| AES-256-CBC ciphertext and `openssl dgst -mac hmac` for the MAC — and
+///| verifies the values still match.
+///| Usage: nix develop -c moon run host/gen_encstring_fixture.mbtx
+
+const ENC_KEY : String = "5fb2ab76ed9bda034b192c48c7069359252fccda168d925acc0ae7d316c0b53e"
+const MAC_KEY : String = "348a629f5ceed032c3e8706ec47d9bfafb00fb4250b018dd965435ca50cb836e"
+const IV : String = "000102030405060708090a0b0c0d0e0f"
+const PLAINTEXT : String = "mbw encstring fixture plaintext"
+
+// Frozen values from src/crypto/encstring/encstring_tests.mbt.
+const EXPECTED_CT : String = "569c028d36de62079b03ebe9636cfe5ec5076c13f61dcc1e4966c7a27ac60dac"
+const EXPECTED_MAC : String = "8531d8d04809b5876cb7c8c811dd8bf8260e9fd95b00522297f1b3ed97b9d4c0"
+const EXPECTED_EMPTY_CT : String = "55e3642f15f69f178cf1bd8ea2e879d1"
+
+///| Run openssl with `input` on stdin, return binary stdout.
+async fn openssl_run(args : Array[String], input : Bytes) -> Bytes {
+  let out : @ref.Ref[Bytes] = { val: b"" }
+  @async.with_task_group() <| group => {
+    let (stdin, writer) = @process.write_to_process()
+    group.spawn_bg() <| () => {
+      defer writer.close()
+      writer.write(input)
+    }
+    let task = group.spawn(() =>
+      @process.run(
+        "openssl",
+        args,
+        stdin = @process.Shared(stdin),
+        stdout = @process.Collect,
+        stderr = @process.Collect,
+      )
+    )
+    let r = task.wait()
+    if r.exit_code != 0 {
+      println("openssl \{args} failed: \{r.stderr_text()}")
+      @env.exit(1)
+    }
+    out.val = r.stdout_binary()
+  }
+  out.val
+}
+
+///| openssl dgst prints "SHA2-256(stdin)= <hex>" — take the hex after '='.
+fn after_eq(raw : String) -> String {
+  let b = @utf8.encode(raw)
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < b.length() && b[i] != b'=' {
+    i = i + 1
+  }
+  i = i + 1
+  while i < b.length() && b[i] == b' ' {
+    i = i + 1
+  }
+  while i < b.length() && b[i] != b'\n' && b[i] != b'\r' {
+    out.push(b[i])
+    i = i + 1
+  }
+  try @utf8.decode(Bytes::from_array(out)) catch {
+    _ => abort("bad dgst output from openssl")
+  }
+}
+
+async fn main {
+  let iv = unhex(IV)
+  let pt = @utf8.encode(PLAINTEXT)
+  let ct = openssl_run(
+    ["enc", "-aes-256-cbc", "-K", ENC_KEY, "-iv", IV],
+    pt,
+  )
+  let mac_raw = openssl_run(
+    ["dgst", "-sha256", "-mac", "hmac", "-macopt", "hexkey:\{MAC_KEY}"],
+    iv + ct,
+  )
+  let mac_line = try @utf8.decode(mac_raw) catch {
+    _ => abort("dgst output not ascii")
+  }
+  let mac = after_eq(mac_line)
+  let empty_ct = openssl_run(
+    ["enc", "-aes-256-cbc", "-K", ENC_KEY, "-iv", IV],
+    b"",
+  )
+  let ct_hex = @hex.encode(ct)
+  let mac_hex = @hex.encode(unhex(mac))
+  let empty_hex = @hex.encode(empty_ct)
+  println("ct:          \{ct_hex}")
+  println("mac:         \{mac_hex}")
+  println("empty-pt ct: \{empty_hex}")
+  println(
+    "encstring:   2.\{@base64.encode(iv)}|\{@base64.encode(ct)}|\{@base64.encode(unhex(mac))}",
+  )
+  let checks : Array[(String, String, String)] = [
+    ("ct", ct_hex, EXPECTED_CT),
+    ("mac", mac_hex, EXPECTED_MAC),
+    ("empty-pt ct", empty_hex, EXPECTED_EMPTY_CT),
+  ]
+  let mut bad = 0
+  for (name, got, want) in checks {
+    if got != want {
+      println("FAIL \{name}:\n  openssl: \{got}\n  frozen:  \{want}")
+      bad = bad + 1
+    }
+  }
+  if bad > 0 {
+    println("\{bad} mismatch(es) — fixtures in src/crypto/encstring/encstring_tests.mbt drifted")
+    @env.exit(1)
+  }
+  println("encstring fixtures: OK — openssl oracle matches the frozen constants")
+}
+
+///| Fixture helper: hex -> Bytes.
+fn unhex(s : String) -> Bytes {
+  try @hex.decode(s) catch { _ => abort("malformed fixture hex") }
+}

@@ -50,12 +50,14 @@ mbw/
 │   └── mbw-se-helper/           Swift SE ヘルパー(darwin ビルドのみ・stdin/stdout IPC)
 │
 └── host/                        検証(実バイナリを外から叩く。出荷物に含まれない)
-    ├── gen_kdf_fixture.py           KDF 独立オラクル(Python stdlib)
-    ├── gen_encstring_fixture.sh     EncString 独立オラクル(openssl+Python)
-    ├── run-local-vaultwarden.sh     [P2L] 127.0.0.1+SQLite で Vaultwarden 起動
-    ├── register-test-account.py     [P2L] API 登録(ペイロード生成は mbw 自身)
-    ├── create-sshkey-item.py        [P2L] type 5 アイテム作成(encryptedFor 対応)
-    └── verify_*.mjs                 ローカル e2e(ssh-add・ssh-keygen -Y の transcript assert)
+    │                               ★ 全部 MoonBit スクリプト(.mbtx、moon run で実行)
+    ├── smoke.mbtx                   verify loop #0: 実バイナリの stdout を assert
+    ├── gen_kdf_fixture.mbtx         KDF オラクル(openssl kdf PBKDF2/HKDF)・frozen 定数照合
+    ├── gen_encstring_fixture.mbtx   EncString オラクル(openssl enc/dgst)・frozen 定数照合
+    ├── run-local-vaultwarden.mbtx   [P2L] 127.0.0.1+SQLite で Vaultwarden 起動
+    ├── register-test-account.mbtx   [P2L] API 登録(ペイロロード生成は mbw 自身)
+    ├── create-sshkey-item.mbtx      [P2L] type 5 アイテム作成(encryptedFor 対応)
+    └── verify_*.mbtx                ローカル e2e(ssh-add・ssh-keygen -Y の transcript assert)
 ```
 
 ## 2. 依存規則(読みやすさの本体)
@@ -126,16 +128,16 @@ Bitwarden を知らない — ゆえに P1.5〜P1.7 がローカル e2e で完�
 ### root の 4 名詞が役割分離を表す
 
 ```
-root = 多言語ゾーン(何でも置ける)
-├── src/    MoonBit ソースだけ。走査すれば必ずコンパイル対象(L1〜L3)
+root = プロジェクト表面(多言語可)
+├── src/    MoonBit モジュールだけ。走査すれば必ずコンパイル対象(L1〜L3)
 ├── cmd/    出荷エントリ(MoonBit + Swift を混在可)
-├── host/   外部検証装置(Python/JS/sh。絶対に出荷物に依存されない)
+├── host/   外部検証装置(MoonBit .mbtx スクリプト。絶対に出荷物に依存されない)
 └── docs/   調査・計画(Markdown)
 ```
 
 配置そのものが「何がコンパイルされ(src)、何が出荷され(cmd)、何が検証し(host)、
 何が背景か(docs)」を語る。src/ に 1 つでも非 MoonBit が混ざるとこの規則が崩れ、
-「src/ を走査 = MoonBit コード」という探索 heuristic が死ぬ。
+「src/ を走査 = MoonBit モジュール」という探索 heuristic が死ぬ。
 
 ### cmd/ を src/cmd/ に移す案 — 却下の決定的理由
 
@@ -153,9 +155,22 @@ root = 多言語ゾーン(何でも置ける)
 
 ### host/ を src/ に移す案 — 却下
 
-1. host/ は Python/JS/shell で書かれた**非コンパイル検証コード**(moon は moon.pkg の
-   ないディレクトリを無視するため技術的には動くが、意味が壊れる)
+1. host/ は **MoonBit .mbtx スクリプト**(コンパイル产物ではなく `moon run` で都度実行)。
+   moon は moon.pkg のないディレクトリをパッケージとして扱わないため src/ でも
+   技術的には動くが、「src/ = モジュール(出荷対象)」の意味が壊れる
 2. host/ の設計意図は「実バイナリを外から観測する」。モジュールの外に置くことが
    依存方向(host → バイナリ、逆禁止)の表明になる
-3. P2L でローカル Vaultwarden 起動・アカウント登録スクリプトが増える予定で、
-   ますます多言語検証装置化する — src/ に入れるほど不均衡になる
+3. P2L でローカル Vaultwarden 起動・アカウント登録・verify loop が増えるが、
+   すべて .mbtx で統一 — スクリプト言語としての MoonBit(moon run)を採用
+
+
+## 7. host/ のスクリプト規約(.mbtx)
+
+- **言語は MoonBit に統一**(Python/JS/shell 不使用)。実行は `moon run host/<name>.mbtx`
+- `.mbtx` 形式: 先頭に `----` で囲んだ import 宣言(front matter)、本体は `fn main` /
+  `async fn main`(core/async を import すれば async main 可)
+- スクリプトは `@env.exit(1)` で失敗を伝える(verify loop は exit code が契約)
+- **独立オラクルは openssl CLI 等の外部バイナリ**(スクリプトから spawn)— 同じ MoonBit
+  crypto で自己検証しない。openssl kdf / enc / dgst / pkeyutl で KDF・EncString・RSA を
+  全部独立検証できる(Python の役割は openssl に吸収された)
+- 注意: core/async は experimental 扱いのため `moon run` が警告を出す(良性)

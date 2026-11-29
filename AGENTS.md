@@ -31,6 +31,7 @@ ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供�
 
 ```sh
 nix develop ~/mbw -c bash        # ツールチェーン入りシェル(moonbit-overlay + tcc ラップ)
+nix develop -c moon run host/smoke.mbtx   # verify loop(.mbtx スクリプト)
 cd ~/mbw
 moon check                       # 構文・型(警告ゼロを保つ)
 moon test                        # 単体テスト(既定 wasm バックエンド)
@@ -106,7 +107,7 @@ src/bitwarden/   L2 ドメイン(crypto 依存):     api/ vault/
 src/ssh/         L2 agent(crypto 依存):         wire/ msg/ keys/ uds/(C stub 同梱)
 src/runtime/     L3 プロセス:                    daemon/ control/ policy/ audit/ config/ biometry/
 cmd/             L4 エントリ(配線のみ):        mbw/ mbw-agent/ mbw-se-helper/(Swift)
-host/            検証(実バイナリを外から):      fixture 生成・verify loop・[P2L] ローカル Vaultwarden
+host/            検証(MoonBit .mbtx スクリプト):  verify loop・fixture オラクル(openssl)・[P2L] Vaultwarden
 ```
 
 依存規則: cmd → runtime → {bitwarden, ssh} → crypto → mooncrypt。bitwarden ↔ ssh 相互禁止。
@@ -139,6 +140,10 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   発見: `openssl pkey -outform DER` は PKCS#1 を吐く(Bitwarden は PKCS#8)。
   次は **P1.3: 鍵階層** — rbw の identity.rs の HKDF 直接導出モデルと
   protectedSymmetricKey の関係を actions.rs で追跡して確定する。
+- 2026-11-28: **host/ を MoonBit スクリプト(.mbtx)に統一**(ユーザー指示)。
+  `moon run host/*.mbtx` で実行。smoke(verify loop #0: 実バイナリ stdout assert)、
+  gen_kdf_fixture / gen_encstring_fixture(openssl を独立オラクルとし frozen 定数を照合)。
+  Python/Shell 版は削除 — openssl kdf/dgst が Python の役割(HMAC/HKDF/PBKDF2 独立実装)を吸収。
 - 2026-11-28: **層別ディレクトリ構成を確定・適用**(src/{crypto,ssh}/ に移行、26 テスト緑維持)。
   docs/directory-structure.md に依存規則・パッケージ内規約・成長シナリオ(M4 の MCP/run --item の
   追加先、Vaultwarden 追従の影響閉じ込め先)を文書化。cmd にロジック禁止・host は出荷物非依存。
