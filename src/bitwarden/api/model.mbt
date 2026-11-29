@@ -194,7 +194,8 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
   let entries : Array[SyncSshKeyEntry] = []
   for cipher in cipher_arr {
     // deleted ciphers are skipped (rbw: deleted_date is Some -> None)
-    if (field(cipher, ["DeletedDate", "deletedDate"])) is Some(_) {
+    // Only skip if deletedDate has an actual (non-null) value
+    if (field(cipher, ["DeletedDate", "deletedDate"])) is Some(String(_)) {
       continue
     }
     let ssh_key = match field(cipher, ["SshKey", "sshKey"]) {

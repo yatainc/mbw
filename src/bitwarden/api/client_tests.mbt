@@ -19,7 +19,7 @@ test "token_password_grant_body: field set and order" {
   )
   // the pieces must be present, url-encoded, in rbw's order
   assert_eq(body.contains("grant_type=password"), true)
-  assert_eq(body.contains("scope=api"), true)
+  assert_eq(body.contains("scope=api%20offline_access"), true)
   assert_eq(body.contains("username=user%40example.com"), true)
   assert_eq(body.contains("password=hash%3D%3D"), true)
   assert_eq(body.contains("client_id=cli"), true)
@@ -38,7 +38,7 @@ test "token_client_credentials_body" {
     "device-id",
   )
   assert_eq(body.contains("grant_type=client_credentials"), true)
-  assert_eq(body.contains("scope=api"), true)
+  assert_eq(body.contains("scope=api%20offline_access"), true)
   assert_eq(body.contains("client_id=user.abcdef"), true)
   assert_eq(body.contains("username=user%40example.com"), true)
   assert_eq(body.contains("client_secret=secret"), true)

@@ -46,7 +46,7 @@ pub fn token_password_grant_body(
   two_factor_token : String?,
   two_factor_provider : Int?
 ) -> String {
-  let mut s : String = "grant_type=password&scope=api&username="
+  let mut s : String = "grant_type=password&scope=api%20offline_access&username="
   s = s + url_encode(email)
   s = s + "&password=" + url_encode(password_hash_b64)
   s = s + "&client_id=cli&deviceType=\{DEVICE_TYPE}"
@@ -71,7 +71,7 @@ pub fn token_client_credentials_body(
   client_secret : String,
   device_id : String
 ) -> String {
-  let mut s : String = "grant_type=client_credentials&scope=api"
+  let mut s : String = "grant_type=client_credentials&scope=api%20offline_access"
   s = s + "&client_id=" + url_encode(client_id)
   s = s + "&username=" + url_encode(email)
   s = s + "&client_secret=" + url_encode(client_secret)

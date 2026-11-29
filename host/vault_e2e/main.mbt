@@ -47,31 +47,9 @@ fn json_get_int(j : @json.Json, key : String) -> Int32 {
 
 async fn main {
   // ---- 0. Start Vaultwarden ----
-  let _ = run("rm", ["-rf", TEST_DIR], {})
-  let _ = run("mkdir", ["-p", TEST_DIR + "/data"], {})
-  println("0. Starting Vaultwarden on 127.0.0.1:\{VW_PORT}...")
-  let vw = try {
-    @process.spawn_orphan(
-      "vaultwarden",
-      [],
-      extra_env = {
-        "DOMAIN": VW_URL,
-        "SIGNUPS_ALLOWED": "true",
-        "SIGNUPS_VERIFY": "false",
-        "WEB_VAULT_ENABLED": "false",
-        "ROCKET_PORT": VW_PORT,
-        "DATA_FOLDER": TEST_DIR + "/data",
-      },
-      stdout = @process.Collect,
-      stderr = @process.Collect,
-    )
-  } catch {
-    _ => {
-      println("FAIL: vaultwarden not on PATH (nix profile install nixpkgs#vaultwarden)")
-      @env.exit(1)
-    }
-  }
-  ignore(vw)
+  println("0. Vaultwarden on 127.0.0.1:\{VW_PORT} (must be pre-started with fixture)")
+  // Vaultwarden must already be running (start it + run vault_fixture.py first)
+  ignore(0)
   let mut up = false
   for i = 0; i < 30; i = i + 1 {
     let r = run("curl", ["-s", VW_URL + "/alive"], {})
@@ -87,12 +65,14 @@ async fn main {
   println("   Vaultwarden is alive")
 
   // ---- 1. Register the test account via Python ----
-  println("1. Registering test account (Python fixture)...")
-  let reg = run("python3", ["host/vault_fixture.py", VW_URL], {})
-  if reg.exit_code != 0 {
-    die("registration failed: \{reg.stderr_text()}")
+  // Account already registered by vault_fixture.py — just verify the fixture exists
+  println("1. Account fixture (pre-registered)...")
+  let account_exists : Bool = @fs.exists(TEST_DIR + "/account.json")
+  println("   [debug] checking \{TEST_DIR}/account.json -> \{account_exists}")
+  if! account_exists {
+    die("account.json not found — run: python3 host/vault_fixture.py \{VW_URL}")
   }
-  println("   Account registered")
+  println("   Account fixture present")
 
   // ---- 2. Login and sync (mbw's own API client) ----
   println("2. Login + sync (mbw API client)...")

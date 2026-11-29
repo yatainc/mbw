@@ -40,12 +40,17 @@ def post(url, data, headers=None):
     req = urllib.request.Request(url, json.dumps(data).encode(), {"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req) as resp:
-            return resp.status, json.loads(resp.read())
+            body = resp.read()
+            try:
+                return resp.status, json.loads(body)
+            except:
+                return resp.status, body.decode()
     except urllib.error.HTTPError as e:
+        body = e.read()
         try:
-            return e.code, json.loads(e.read())
+            return e.code, json.loads(body)
         except:
-            return e.code, {}
+            return e.code, body.decode()
 
 # Derive keys
 mk = hashlib.pbkdf2_hmac('sha256', PASSWORD.encode(), EMAIL.encode(), KDF_ITER, 32)
