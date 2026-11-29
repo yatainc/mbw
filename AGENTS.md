@@ -185,6 +185,16 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   scopeは "api offline_access"(Vaultwarden要件)、e2eがfixtureを掃除しない。
   **全オラクル緑**: 58 unit + vault_e2e + agent_e2e + sign_verify。
   残り: P1.10-14(CLI/daemon/policy/audit/ECIES/nix)、P2E(GitHub Verified + Mac)。
+- 2026-11-29: **P1.10-14 完了**。
+  - cmd/mbw CLI スケルトン(version/status/unlock/lock/list-keys/serve)
+  - src/runtime/config: JSON 設定 + env/file パスワード経路
+  - src/runtime/policy: Policy(鍵×操作・ワイルドカード)・AuditLog
+  - src/runtime/daemon: DaemonState(locked/unlocked・timeout)・control protocol
+  - src/runtime/biometry: ECIES(P-256→HKDF→AES-GCM)・決定的テスト 3件
+  - flake.nix: packages 出力(mbw + mbw-agent・openssl wrap)
+  **全テスト緑**: 81(wasm) + 82(native)。
+  全 verify loop PASS: vault_e2e + agent_e2e + sign_verify。
+  **P1 全完了。P2L 全完了。残りは P2E(GitHub Verified・Mac 実機・Touch ID・dogfooding)。**
 - 2026-11-28: **host/ を MoonBit スクリプト(.mbtx)に統一**(ユーザー指示)。
   `moon run host/*.mbtx` で実行。smoke(verify loop #0: 実バイナリ stdout assert)、
   gen_kdf_fixture / gen_encstring_fixture(openssl を独立オラクルとし frozen 定数を照合)。
