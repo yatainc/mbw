@@ -137,6 +137,14 @@ cmd/mbw-se-helper Swift SE ヘルパー(darwin ビルドのみ)
   Phase P2(e2e・ユーザー入力)に分割。P1 はこの VM 単体で完結可能な全機能を対象。
   次は **P1.2: EncString 復号・暗号化** — rbw src/cipherstring.rs が仕様、
   openssl CLI + Python HMAC を独立フィクスチャ生成器にする。
+- 2026-11-28: **P1.2 完了**。`src/encstring` — parse/serialize(type 2 と 4/6)、
+  復号(type 2: AES-CBC+HMAC 定時間比較、type 4/6: RSA-OAEP-SHA1 = mooncrypt 既定)、
+  暗号化(P1L/P2L 登録と fixture 生成用)。26 テスト緑(wasm+native)。
+  オラクル: openssl CLI(AES/RSA/PKCS#8)・Python HMAC・rbw の unpad 表
+  (mooncrypt はブロック整列要求で rbw より厳格 — 安全側)。
+  発見: `openssl pkey -outform DER` は PKCS#1 を吐く(Bitwarden は PKCS#8)。
+  次は **P1.3: 鍵階層** — rbw の identity.rs の HKDF 直接導出モデルと
+  protectedSymmetricKey の関係を actions.rs で追跡して確定する。
 - 2026-11-28: **P2 を再分割** — ローカル Vaultwarden バイナリ(nixpkgs 1.37.5,
   127.0.0.1+SQLite)による e2e を P2L として分離。**実アカウント・ユーザー入力が不要に**。
   rbw 1.15.0(nixpkgs)をローカル bit-for-bit オラクルにする。テストアカウントは API 登録し、
