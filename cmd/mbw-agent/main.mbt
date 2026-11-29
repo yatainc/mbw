@@ -113,7 +113,19 @@ async fn main {
       file
     }
     try {
-      store.add_openssh(text, comment)
+      // prefer the key's own embedded comment; fall back to the filename
+      let effective : String = try {
+        let (_, embedded) = @keys.parse_openssh_private_with_comment(text)
+        embedded
+      } catch {
+        _ => ""
+      }
+      let use_comment : String = if effective.length() > 0 {
+        effective
+      } else {
+        comment
+      }
+      store.add_openssh(text, use_comment)
     } catch {
       e => {
         let what : String = match e {
@@ -146,7 +158,6 @@ async fn main {
       let what : String = match e {
         @uds.OsError(n) => "serve exited: OsError(\{n})"
         @uds.BadPath => "serve exited: BadPath"
-        _ => "serve exited: other"
       }
       println(what)
     }

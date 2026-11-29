@@ -33,7 +33,10 @@ pub fn SshPrivateKey::public(self : SshPrivateKey) -> SshPublicKey {
 ///| Parse the OpenSSH private key container. Only unencrypted keys are
 ///| supported — Bitwarden items are unencrypted once the EncString is
 ///| decrypted; an encrypted container is an error, not a feature.
-pub fn parse_openssh_private(text : String) -> SshPrivateKey raise KeyError {
+///| Parse the container; returns the key and its embedded comment.
+pub fn parse_openssh_private_with_comment(
+  text : String
+) -> (SshPrivateKey, String) raise KeyError {
   let b = @utf8.encode(text)
   let begin = @utf8.encode("-----BEGIN OPENSSH PRIVATE KEY-----")
   let end = @utf8.encode("-----END OPENSSH PRIVATE KEY-----")
@@ -82,7 +85,7 @@ fn has_prefix_at(b : Bytes, at : Int, prefix : Bytes) -> Bool {
   true
 }
 
-fn parse_container(blob : Bytes) -> SshPrivateKey raise KeyError {
+fn parse_container(blob : Bytes) -> (SshPrivateKey, String) raise KeyError {
   // The container magic is raw bytes ("openssh-key-v1"), NOT length-prefixed.
   // AUTH_MAGIC is "openssh-key-v1\0" — the trailing NUL is part of the magic.
   let magic_len : Int = 15
@@ -131,7 +134,7 @@ fn parse_container(blob : Bytes) -> SshPrivateKey raise KeyError {
       if! ok {
         raise Malformed("ed25519 public key mismatch in private section")
       }
-      Ed25519(Bytes::from_array(seed), a)
+      (Ed25519(Bytes::from_array(seed), a), read_comment(pr))
     }
     b"ssh-rsa" => {
       let n = try pr.read_mpint() catch { _ => raise Truncated }
@@ -141,11 +144,24 @@ fn parse_container(blob : Bytes) -> SshPrivateKey raise KeyError {
       let p = try pr.read_mpint() catch { _ => raise Truncated }
       let q = try pr.read_mpint() catch { _ => raise Truncated }
       ignore(iqmp)
-      Rsa(n, e, d, p, q)
+      (Rsa(n, e, d, p, q), read_comment(pr))
     }
     other => {
       let name = try @utf8.decode(other) catch { _ => "<binary>" }
       raise UnknownKey(name)
     }
   }
+}
+
+///| The trailing comment string of a private section, if present.
+fn read_comment(pr : @wire.Reader) -> String {
+  let c = try pr.read_string() catch { _ => b"" }
+  try @utf8.decode(c) catch { _ => "" }
+}
+
+///| Parse the OpenSSH private key container (comment dropped — see
+///| parse_openssh_private_with_comment).
+pub fn parse_openssh_private(text : String) -> SshPrivateKey raise KeyError {
+  let (key, _comment) = parse_openssh_private_with_comment(text)
+  key
 }
