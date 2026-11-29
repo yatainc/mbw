@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "mbw/src/wire"
+package "mbw/src/ssh/wire"
 
 // Values
 pub fn read_string(FixedArray[Byte], Int32) -> (FixedArray[Byte], Int32)?

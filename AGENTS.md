@@ -98,26 +98,20 @@ bit-for-bit オラクルにする。テストアカウントは API 登録(ペ�
 4. 鍵ファイル・ソケット・監査ログは 0600
 5. パスワード受渡し経路は env/file/stdin/Touch ID のみ。テストでも実秘密を使わない(fixture は専用テスト vault で作成)
 
-## 6. モジュールマップ
+## 6. モジュールマップ(層別・docs/directory-structure.md に詳細と成長計画)
 
 ```
-src/kdf          prelogin → master key / auth hash
-src/encstring    EncString 0/2(AES-CBC+HMAC)・1/4(RSA-OAEP)・6(鍵ラップ)
-src/api          identity token / prelogin / sync / device register
-src/vault        vault モデル・鍵階層・SSH 鍵アイテム
-src/wire         RFC 4251 コーデック(read 済み。エンコーダは M2)
-src/agent        ssh-agent プロトコル + 署名
-src/uds          C stub + RawFdStream(SO_PEERCRED なし)
-src/daemon       常駐・lock_timeout・control socket
-src/biometry     Touch ID(SE ヘルパー駆動、ECIES は mooncrypt)
-src/policy       承認ポリシー(鍵×操作)・承認キュー
-src/audit        append-only 監査ログ
-src/config       JSON 設定・パスワード経路
-cmd/mbw          CLI
-cmd/mbw-agent    デーモン(--no-daemonize / launchd)
-cmd/mbw-se-helper Swift SE ヘルパー(darwin ビルドのみ)
+src/crypto/      L1 暗号(mooncrypt のみ依存): kdf/ encstring/
+src/bitwarden/   L2 ドメイン(crypto 依存):     api/ vault/
+src/ssh/         L2 agent(crypto 依存):         wire/ msg/ keys/ uds/(C stub 同梱)
+src/runtime/     L3 プロセス:                    daemon/ control/ policy/ audit/ config/ biometry/
+cmd/             L4 エントリ(配線のみ):        mbw/ mbw-agent/ mbw-se-helper/(Swift)
+host/            検証(実バイナリを外から):      fixture 生成・verify loop・[P2L] ローカル Vaultwarden
 ```
 
+依存規則: cmd → runtime → {bitwarden, ssh} → crypto → mooncrypt。bitwarden ↔ ssh 相互禁止。
+stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テストは白箱 `<名前>_tests.mbt`
+(通常パッケージファイル)を主とし、依存直呼びの黒箱テストを併用可。pkg.generated.mbti はコミット。
 ## 7. 実装の参照(仕様オラクル)
 
 | 対象 | 参照 |
@@ -145,6 +139,9 @@ cmd/mbw-se-helper Swift SE ヘルパー(darwin ビルドのみ)
   発見: `openssl pkey -outform DER` は PKCS#1 を吐く(Bitwarden は PKCS#8)。
   次は **P1.3: 鍵階層** — rbw の identity.rs の HKDF 直接導出モデルと
   protectedSymmetricKey の関係を actions.rs で追跡して確定する。
+- 2026-11-28: **層別ディレクトリ構成を確定・適用**(src/{crypto,ssh}/ に移行、26 テスト緑維持)。
+  docs/directory-structure.md に依存規則・パッケージ内規約・成長シナリオ(M4 の MCP/run --item の
+  追加先、Vaultwarden 追従の影響閉じ込め先)を文書化。cmd にロジック禁止・host は出荷物非依存。
 - 2026-11-28: **P2 を再分割** — ローカル Vaultwarden バイナリ(nixpkgs 1.37.5,
   127.0.0.1+SQLite)による e2e を P2L として分離。**実アカウント・ユーザー入力が不要に**。
   rbw 1.15.0(nixpkgs)をローカル bit-for-bit オラクルにする。テストアカウントは API 登録し、
