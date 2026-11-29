@@ -1,0 +1,44 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/src/encstring"
+
+import {
+  "moonbitstack/moonseed",
+}
+
+// Values
+pub fn encrypt_symmetric(Bytes, Bytes, Bytes, Bytes) -> EncString raise EncStringError
+
+pub fn random_iv() -> Bytes raise @moonseed.Unavailable
+
+// Errors
+pub suberror EncStringError {
+  Malformed(String)
+  TooOld(Int32)
+  Unimplemented(Int32)
+  InvalidMac
+  BadPadding
+}
+
+// Types and methods
+pub(all) struct EncAsym {
+  ciphertext : Bytes
+}
+
+pub(all) enum EncString {
+  Symmetric(EncSym)
+  Asymmetric(EncAsym)
+}
+pub fn EncString::decrypt_asymmetric(Self, Bytes) -> Bytes raise EncStringError
+pub fn EncString::decrypt_symmetric(Self, Bytes, Bytes) -> Bytes raise EncStringError
+pub fn EncString::parse(String) -> Self raise EncStringError
+pub fn EncString::serialize(Self) -> String
+
+pub(all) struct EncSym {
+  iv : Bytes
+  ciphertext : Bytes
+  mac : Bytes?
+}
+
+// Type aliases
+
+// Traits
