@@ -186,7 +186,26 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   scopeは "api offline_access"(Vaultwarden要件)、e2eがfixtureを掃除しない。
   58 unit + vault_e2e + agent_e2e + sign_verify。
   **※監査で判明した未達項目**: P2L.4(rbw bit-for-bit)は未実装・P2L.5のvault→agent経路はfixtureファイル鍵で代替。
-- 2026-11-29: **P1.10-14 完了**。
+- 2026-11-30: **Phase A+B+C+D 完了 — daemon化 + client化 + biometry + sealed_keys**。
+  - mbw-agent: SSH agent + control protocol の2 socket。UNLOCK(PASSWORD)→
+    prelogin→KDF→login→sync→vault unlock→SSH鍵ロード。LOCK即時反映。
+    STOP clean exit。lock_timeout 1s checker。
+  - mbw CLI: 全コマンド control socket 経由。unlock/lock/status/keys/get/
+    password/username/note/sync/stop-agent/config/preflight。
+  - src/runtime/biometry/helper.mbt: Swift helper subprocess interface
+    (se_unwrap/se_wrap/se_generate、cmdline base64 protocol)。
+    Touch ID 統合は P2E(Mac)。
+  - src/runtime/daemon/sealed_keys.mbt: SSH鍵のメモリ内暗号化
+    (AES-256-GCM + per-unlock session key、署名時のみ復号)。
+  - E2E検証: mbw unlock→status→keys→get→ssh-add -l→ssh-keygen -Y sign/verify→
+    lock→SSH拒否→stop-agent→clean exit。
+  - テスト: 93(wasm) + 94(native) 緑、警告ゼロ。
+  - SshPrivateKey を pub(all) に(sealed_keys からの構築のため)。
+- 2026-11-30: **CLI コマンド体系確定**(op/bw/rbw比較検討、rbw系 flat verb):
+  password/username/totp/note フィールド別コマンド(jq不要)、
+  keys(SSH鍵一覧)、pubkey(公開鍵出力)、stop-agent。
+  serve→廃止(agentはmbw-agent専任)、list-keys→keys改名。
+  mbw + mbw-agent 2バイナリ維持(rbw方式、launchd/セキュリティプロファイル分離)。
   - cmd/mbw CLI スケルトン(version/status/unlock/lock/list-keys/serve)
   - src/runtime/config: JSON 設定 + env/file パスワード経路
   - src/runtime/policy: Policy(鍵×操作・ワイルドカード)・AuditLog
