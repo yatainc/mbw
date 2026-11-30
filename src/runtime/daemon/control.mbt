@@ -163,18 +163,12 @@ pub async fn handle_agent_control(
         }
         lines.join("\n") + "\n"
       }
-    "UNLOCK" => {
-      let r = control_unlock(rt, rest)
-      r
-    }
+    "UNLOCK" => control_unlock(rt, rest)
     "PASSWORD" => control_get_field(rt, rest, "password")
     "USERNAME" => control_get_field(rt, rest, "username")
     "NOTE" => control_get_field(rt, rest, "note")
     "GET" => control_get_item(rt, rest)
-    "SYNC" => {
-      let r = control_sync(rt)
-      r
-    }
+    "SYNC" => control_sync(rt)
     "STOP" => {
       rt.running = false
       "ok"
