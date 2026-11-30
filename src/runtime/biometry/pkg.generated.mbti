@@ -1,28 +1,11 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "mbw/mbw/src/runtime/biometry"
 
-import {
-  "moonbitlang/core/debug",
-}
-
 // Values
-pub fn unwrap_user_key(WrappedUserKey, Bytes) -> Bytes raise BiometryError
-
-pub fn wrap_user_key(Bytes, Bytes, Bytes) -> WrappedUserKey raise BiometryError
 
 // Errors
-pub suberror BiometryError {
-  Crypto(String)
-  Malformed(String)
-}
 
 // Types and methods
-#derive(@debug.Debug)
-pub(all) struct WrappedUserKey {
-  ephemeral_public : Bytes
-  nonce : Bytes
-  ciphertext : Bytes
-}
 
 // Type aliases
 

@@ -21,7 +21,7 @@ ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供�
 | 読み取り専用 | 書き込み API を持たない。Vaultwarden 1.37+ の 422 問題を構造的に回避 |
 | 認証 | API key(client_id/secret、env または config)。2FA は TOTP(env)のみ |
 | unlock | env / file / stdin の 3 経路 + **Touch ID(macOS、主経路)**。pinentry プロトコルは実装しない |
-| Touch ID | セッションスコープ Secure Enclave ラップ(rbw PR #374 準拠)。master password はキャッシュしない。SE 鍵・ラップ済み鍵は揮発。再起動後の初回は必ず master password |
+| Touch ID | **Keychain 方式**(macOS): user_key を Keychain に kSecAccessControlBiometryCurrentSet で保存。再解錠時に Touch ID 発火。ECIES は廃止(複雑すぎた)。SSH 鍵はメモリ内で暗号化保持、署名時のみ復号・ゼロ化(案1)。Linux/headless は Touch ID なしで動作 |
 | peer 識別 | **持たない**(macOS に SO_PEERCRED なし)。ポリシーは 鍵×操作、監査の peer は `unknown` |
 | 設定 | JSON 1 ファム(src/config)。TOML は使わない |
 | クライアントバージョン | sync リクエストは新しめのバージョンを広告(Vaultwarden の SSH 鍵 gating 回避) |
