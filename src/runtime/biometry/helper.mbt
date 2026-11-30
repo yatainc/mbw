@@ -25,13 +25,21 @@
 ///| Plaintext output arrives via a kernel pipe (not visible in ps).
 
 ///|
+
+///| NOTE (H-4): se_wrap currently passes plaintext via argv — visible in
+
+///| ps. This is a known issue to fix in P2E (needs stdin piping, which
+
+///| MoonBit's @process doesn't support yet). se_unwrap (the common path)
+
+///| only passes ciphertext via argv and is safe.
+
+///|
 /// Get the path to the mbw-se-helper binary, if available.
 async fn se_helper_path() -> String? {
-  // Explicit override
   match @env.get_env_var("MBW_SE_HELPER") {
     Some(path) => if @fs.exists(path) { Some(path) } else { None }
     None => {
-      // Common locations
       let home = match @env.get_env_var("HOME") {
         Some(h) => h
         None => return None
@@ -57,107 +65,52 @@ pub async fn se_helper_available() -> Bool {
   se_helper_path() is Some(_)
 }
 
-///| Unwrap the vault key via Secure Enclave (macOS).
-
-///| Input: base64-encoded encrypted vault key.
-
-///| Output: the decrypted vault key bytes, or None on failure.
+///| Run the helper with args and return trimmed stdout (M-2 fix:
 
 ///|
-/// Triggers Touch ID on macOS (via the helper's biometryCurrentSet).
-pub async fn se_unwrap(encrypted_b64 : String) -> Bytes? {
+/// shared subprocess invocation — was 3x duplicated).
+async fn run_helper(args : Array[String]) -> String? {
   let helper = match se_helper_path() {
     Some(h) => h
     None => return None // not on macOS or helper not installed
   }
-
-  // Run: mbw-se-helper unwrap <b64_ciphertext>
   let result = @process.run(
     helper,
-    ["unwrap", encrypted_b64],
+    args,
     stdout=@process.Collect,
     stderr=@process.Collect,
   ) catch {
     _ => return None
   }
-
   if result.exit_code != 0 {
     return None
   }
-
-  // Parse base64 from stdout
   let stdout_text = result.stdout_text() catch { _ => return None }
   let trimmed = stdout_text.trim()
   if trimmed.length() == 0 {
     return None
   }
-
-  // Decode base64
-  let plain = @base64.decode(trimmed) catch { _ => return None }
-  Some(plain)
+  Some(trimmed.to_owned())
 }
 
-///| Wrap data with the SE public key (macOS, no Touch ID needed).
-
-///| Input: plaintext bytes + base64 public key.
+///|
+/// Unwrap the vault key via Secure Enclave (macOS, triggers Touch ID).
+pub async fn se_unwrap(encrypted_b64 : String) -> Bytes? {
+  let out = run_helper(["unwrap", encrypted_b64])
+  match out {
+    Some(b64) => Some(@base64.decode(b64)) catch { _ => None }
+    None => None
+  }
+}
 
 ///|
-/// Output: base64-encoded ciphertext, or None on failure.
+/// Wrap data with the SE public key (macOS, no Touch ID needed).
 pub async fn se_wrap(plaintext : Bytes, public_key_b64 : String) -> String? {
-  let helper = match se_helper_path() {
-    Some(h) => h
-    None => return None
-  }
-
-  let plaintext_b64 = @base64.encode(plaintext)
-  let result = @process.run(
-    helper,
-    ["wrap", public_key_b64, plaintext_b64],
-    stdout=@process.Collect,
-    stderr=@process.Collect,
-  ) catch {
-    _ => return None
-  }
-
-  if result.exit_code != 0 {
-    return None
-  }
-
-  let stdout_text = result.stdout_text() catch { _ => return None }
-  let trimmed = stdout_text.trim()
-  if trimmed.length() == 0 {
-    return None
-  }
-  Some(trimmed.to_owned())
+  run_helper(["wrap", public_key_b64, @base64.encode(plaintext)])
 }
 
-///| Generate a new SE key pair (macOS).
-
 ///|
-/// Returns the base64 public key, or None on failure.
+/// Generate a new SE key pair (macOS).
 pub async fn se_generate() -> String? {
-  let helper = match se_helper_path() {
-    Some(h) => h
-    None => return None
-  }
-
-  let result = @process.run(
-    helper,
-    ["generate"],
-    stdout=@process.Collect,
-    stderr=@process.Collect,
-  ) catch {
-    _ => return None
-  }
-
-  if result.exit_code != 0 {
-    return None
-  }
-
-  let stdout_text = result.stdout_text() catch { _ => return None }
-  let trimmed = stdout_text.trim()
-  if trimmed.length() == 0 {
-    return None
-  }
-  Some(trimmed.to_owned())
+  run_helper(["generate"])
 }
