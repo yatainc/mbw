@@ -26,7 +26,7 @@ import Security
 
 // MARK: - Constants
 
-let service = "com.mbw.se-helper"
+let eciesAlgorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
 let keyLabel = "mbw-user-key-wrap"
 
 // MARK: - Zeroization
@@ -164,7 +164,7 @@ func opWrap(publicKeyB64: String, plaintextB64: String) -> Int32 {
     // Encrypt with ECIES
     guard let sealed = SecKeyCreateEncryptedData(
         publicKey,
-        .eciesEncryptionCofactorVariableIVX963SHA256AESGCM,
+        eciesAlgorithm,
         plaintext as CFData,
         &error
     ) as Data? else {
@@ -193,7 +193,7 @@ func opUnwrap(ciphertextB64: String) -> Int32 {
     var error: Unmanaged<CFError>?
     guard let plaintext = SecKeyCreateDecryptedData(
         privateKey,
-        .eciesEncryptionCofactorVariableX963SHA256AESGCM,
+        eciesAlgorithm,
         ciphertext as CFData,
         &error
     ) as Data? else {

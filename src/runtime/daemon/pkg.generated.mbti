@@ -36,10 +36,14 @@ pub(all) struct AgentRuntime {
   mut daemon : DaemonState
   mut sync : @api.SyncData?
   mut token : String?
+  mut encrypted_keys : Array[SealedSshKey]
+  mut session : SessionKeys?
   mut store : @agent.AgentKeyStore
   config : @config.Config
   mut running : Bool
 }
+pub fn AgentRuntime::check_timeout(Self) -> Unit
+pub fn AgentRuntime::lock(Self) -> Unit
 pub fn AgentRuntime::new(@config.Config) -> Self
 
 pub(all) struct DaemonState {

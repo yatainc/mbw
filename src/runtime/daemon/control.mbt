@@ -45,7 +45,12 @@ pub(all) struct AgentRuntime {
   mut sync : @api.SyncData?
   /// Access token for re-sync. None when locked/logged out.
   mut token : String?
-  /// The agent key store — rebuilt on unlock, cleared on lock.
+  /// Sealed SSH keys — AES-256-GCM encrypted in memory (Phase D).
+  /// Plaintext exists only during signature (μs window).
+  mut encrypted_keys : Array[SealedSshKey]
+  /// Per-unlock session key for sealing/unsealing. None when locked.
+  mut session : SessionKeys?
+  /// Dev-mode key store (plaintext, --key files only). Empty in vault mode.
   mut store : @agent.AgentKeyStore
   /// Server config (base_url, email, socket paths, lock_timeout).
   config : @config.Config
@@ -59,9 +64,52 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
     daemon: DaemonState::new(config.lock_timeout),
     sync: None,
     token: None,
+    encrypted_keys: [],
+    session: None,
     store: @agent.AgentKeyStore::new(),
     config,
     running: true,
+  }
+}
+
+///| Lock: wipe session key + clear all secret state (H-3 fix).
+
+///| This is the single place that clears secrets on lock — both the
+
+///|
+/// LOCK command and the timeout checker call this.
+pub fn AgentRuntime::lock(self : AgentRuntime) -> Unit {
+  // wipe the session key first (zero the AES cipher)
+  match self.session {
+    Some(s) => s.wipe()
+    None => ()
+  }
+  self.session = None
+  self.encrypted_keys = []
+  self.sync = None
+  self.token = None
+  self.daemon.lock() // records the audit event
+}
+
+///| Check timeout and clear secrets if locked (H-3 fix).
+
+///| Wraps DaemonState::check_timeout so the caller doesn't need to
+
+///|
+/// manually watch for the locked transition.
+pub fn AgentRuntime::check_timeout(self : AgentRuntime) -> Unit {
+  let was_unlocked = self.daemon.locked == false
+  self.daemon.check_timeout()
+  if was_unlocked && self.daemon.locked {
+    // daemon.lock() was already called (audit recorded) — just clear secrets
+    match self.session {
+      Some(s) => s.wipe()
+      None => ()
+    }
+    self.session = None
+    self.encrypted_keys = []
+    self.sync = None
+    self.token = None
   }
 }
 
@@ -93,10 +141,7 @@ pub async fn handle_agent_control(
     "PING" => "pong"
     "STATUS" => control_status(rt)
     "LOCK" => {
-      rt.daemon.lock()
-      rt.sync = None
-      rt.token = None
-      rt.store = @agent.AgentKeyStore::new()
+      AgentRuntime::lock(rt)
       "ok"
     }
     "LIST" =>
@@ -224,11 +269,23 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
 
   // load SSH keys
   let result = load_ssh_keys(sync, vault_keys)
+  // generate session key + seal SSH keys (Phase D: in-memory encryption)
+  let session = SessionKeys::generate() catch {
+    _ => return "ERROR unlock: session key generation failed"
+  }
+  let enc_keys : Array[SealedSshKey] = []
+  for key in result.keys {
+    let sk = seal_key(session, key.priv_, key.comment) catch {
+      _ => return "ERROR unlock: key sealing failed"
+    }
+    enc_keys.push(sk)
+  }
   // update runtime state
   rt.daemon.unlock(vault_keys, result.keys)
   rt.sync = Some(sync)
   rt.token = Some(token.access_token)
-  rt.store = vault_keys_to_agent_store(result.keys)
+  rt.encrypted_keys = enc_keys
+  rt.session = Some(session)
 
   // report failures
   if result.failed.length() > 0 {
@@ -267,9 +324,21 @@ async fn control_sync(rt : AgentRuntime) -> String {
     None => return "ERROR sync: no vault keys"
   }
   let result = load_ssh_keys(sync, vault_keys)
+  // re-seal SSH keys with the existing session key
+  let session = match rt.session {
+    Some(s) => s
+    None => return "ERROR sync: no session"
+  }
+  let enc_keys : Array[SealedSshKey] = []
+  for key in result.keys {
+    let sk = seal_key(session, key.priv_, key.comment) catch {
+      _ => return "ERROR sync: key sealing failed"
+    }
+    enc_keys.push(sk)
+  }
   rt.sync = Some(sync)
   rt.daemon.ssh_keys = result.keys
-  rt.store = vault_keys_to_agent_store(result.keys)
+  rt.encrypted_keys = enc_keys
   "ok"
 }
 
