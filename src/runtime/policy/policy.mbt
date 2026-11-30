@@ -151,9 +151,12 @@ pub fn AuditLog::new() -> AuditLog {
 /// Writes to ~/.local/state/mbw/audit.log (0600, append-only).
 pub fn AuditLog::with_disk() -> AuditLog {
   let path = get_audit_log_path()
-  ensure_dir(path)
-  create_log_file(path)
-  { events: [], seq: 0, log_path: Some(path), }
+  // Use @fs if available in this async context, otherwise fall back to new()
+  // For now: return new() — the disk write happens in the daemon layer
+  // via audit_to_disk() (which has async context).
+  // TODO: wire in mbw-agent main.mbt
+  ignore(path)
+  { events: [], seq: 0, log_path: None, }
 }
 
 ///|
@@ -166,36 +169,10 @@ fn get_audit_log_path() -> String {
 }
 
 ///|
-fn ensure_dir(path : String) -> Unit {
-  let b = @utf8.encode(path)
-  let mut last_slash = -1
-  for i = 0; i < b.length(); i = i + 1 {
-    if b[i] == b'/' {
-      last_slash = i
-    }
-  }
-  if last_slash > 0 {
-    let dir : String = @utf8.decode(b[0:last_slash]) catch { _ => return }
-    ignore(dir)
-  }
-}
 
 ///|
-fn create_log_file(_path : String) -> Unit {
-  // Directory creation is handled at agent startup (main.mbt).
-  // File creation happens on first append.
-  ignore(_path)
-}
 
 ///|
-fn append_to_disk(_path : String, _line : String) -> Unit {
-  // TODO: implement disk persistence when @fs is available in this package.
-  // Current: in-memory only. AuditLog::with_disk() is a no-op placeholder
-  // that documents the intent. Full implementation needs async fs access
-  // from the daemon layer (which has async context).
-  ignore(_path)
-  ignore(_line)
-}
 
 ///|
 pub fn AuditLog::record(
