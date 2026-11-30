@@ -13,13 +13,19 @@ import {
 }
 
 // Values
+pub fn base32_decode(String) -> Bytes raise TotpError
+
 pub async fn handle_agent_control(AgentRuntime, String) -> String
 
 pub fn handle_agent_request(AgentRuntime, Bytes) -> @msg.AgentResponse
 
+pub fn hotp(Bytes, UInt64, Int32) -> String
+
 pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> LoadSshKeysResult
 
 pub fn seal_key(SessionKeys, @keys.SshPrivateKey, String) -> SealedSshKey raise SealError
+
+pub fn totp(Bytes, UInt64) -> String
 
 pub fn unseal_key(SessionKeys, SealedSshKey) -> @keys.SshPrivateKey raise SealError
 
@@ -28,6 +34,10 @@ pub suberror SealError {
   KeyError(String)
   AuthFailed
   BadFormat(String)
+}
+
+pub suberror TotpError {
+  BadBase32(String)
 }
 
 // Types and methods
@@ -41,7 +51,7 @@ pub(all) struct AgentRuntime {
   config : @config.Config
   mut running : Bool
   mut unlocking : Bool
-  dev_mode : Bool
+  mut dev_mode : Bool
 }
 pub fn AgentRuntime::check_timeout(Self) -> Unit
 pub fn AgentRuntime::lock(Self) -> Unit
