@@ -66,11 +66,7 @@ fn sshsig_signed_blob(ns : String, hashalg : String, h : Bytes) -> Bytes {
 }
 
 ///|
-async fn prepare_key(
-  dir : String,
-  keytype : String,
-  bits : String
-) -> String {
+async fn prepare_key(dir : String, keytype : String, bits : String) -> String {
   let _ = @process.run(
     "rm",
     ["-rf", dir],
@@ -85,7 +81,19 @@ async fn prepare_key(
   )
   // ssh-keygen args: RSA uses -b, Ed25519 doesn't
   let args : Array[String] = if keytype == "rsa" {
-    ["-t", keytype, "-b", bits, "-N", "", "-C", "mbw-verify", "-f", dir + "/key", "-q"]
+    [
+      "-t",
+      keytype,
+      "-b",
+      bits,
+      "-N",
+      "",
+      "-C",
+      "mbw-verify",
+      "-f",
+      dir + "/key",
+      "-q",
+    ]
   } else {
     ["-t", keytype, "-N", "", "-C", "mbw-verify", "-f", dir + "/key", "-q"]
   }

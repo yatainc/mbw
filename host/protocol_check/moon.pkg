@@ -3,11 +3,10 @@ import {
   "moonbitlang/core/env",
 }
 
+pkgtype(kind: "executable")
+
 options(
-  is_main: true,
-  "allow-experimental-packages": [
-    "moonbitlang/core/async/fs",
-  ],
+  "allow-experimental-packages": [ "moonbitlang/core/async/fs" ],
 )
 
 supported_targets = "-all+native"

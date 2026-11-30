@@ -353,8 +353,12 @@ async fn main {
 
   // Policy for SSH signing
   // H-8: policy lives on rt.daemon (single source of truth)
+  // H-1 fix: allow read/totp for all items (matching current UX).
+  // TODO (M-5): move to config file with per-item policy.
   rt.daemon.policy.allow("*", "list")
   rt.daemon.policy.allow("*", "sign")
+  rt.daemon.policy.allow("*", "read")
+  rt.daemon.policy.allow("*", "totp")
 
   // Main loop: serve both sockets + timeout checker
   let interval : Int32 = cfg.accept_interval_ms

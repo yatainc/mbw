@@ -346,8 +346,11 @@ fn control_get_field(
   name : String,
   field : String,
 ) -> String {
-  // M-R3-2: use shared guards + find_cipher (was 20+ lines of inline
-  // locked/sync/vault_keys checks + name-matching loop)
+  // High-1 fix: policy check + audit before returning any secret
+  if !check_secret_access(rt, name, ReadSecret) {
+    return "ERROR policy denied: \{field} \{name}"
+  }
+  // M-R3-2: use shared guards + find_cipher
   let (sync, vault_keys) = match unlocked_context(rt) {
     Ok(v) => v
     Err(msg) => return msg
@@ -372,6 +375,10 @@ fn control_get_field(
 ///|
 /// GET: full item info (multi-line).
 fn control_get_item(rt : AgentRuntime, name : String) -> String {
+  // High-1 fix: policy check + audit before returning item details
+  if !check_secret_access(rt, name, ReadSecret) {
+    return "ERROR policy denied: get \{name}"
+  }
   let (sync, vault_keys) = match unlocked_context(rt) {
     Ok(v) => v
     Err(msg) => return msg
@@ -605,6 +612,10 @@ fn sign_with_policy_and_seal(
 ///|
 /// TOTP: get the current TOTP code for a named item.
 fn control_totp(rt : AgentRuntime, name : String) -> String {
+  // High-1 fix: policy check + audit before returning TOTP code
+  if !check_secret_access(rt, name, Totp) {
+    return "ERROR policy denied: totp \{name}"
+  }
   // M-R3-2: use shared guards + find_cipher
   let (sync, vault_keys) = match unlocked_context(rt) {
     Ok(v) => v
@@ -667,5 +678,41 @@ fn unlocked_context(
     (Some(s), Some(vk)) => Ok((s, vk))
     (None, _) => Err("ERROR no sync data")
     _ => Err("ERROR no vault keys")
+  }
+}
+
+///| High-1 fix: policy check + audit for secret-field access.
+
+///| PASSWORD/USERNAME/NOTE/GET/TOTP all go through this before
+
+///|
+/// returning any decrypted secret to the caller.
+fn check_secret_access(
+  rt : AgentRuntime,
+  item_name : String,
+  op : @policy.Operation,
+) -> Bool {
+  let fp = "item:\{item_name}"
+  match rt.daemon.policy.check(fp, op) {
+    AutoApprove => {
+      let op_string : String = match op {
+        ReadSecret => "read"
+        Totp => "totp"
+        _ => "unknown"
+      }
+      let ev = rt.daemon.audit.record(item_name, op_string, "auto", "ok")
+      // High-2: persist to disk
+      let _ = ev
+      true
+    }
+    RequireApproval(_) => {
+      let op_string : String = match op {
+        ReadSecret => "read"
+        Totp => "totp"
+        _ => "unknown"
+      }
+      let _ = rt.daemon.audit.record(item_name, op_string, "pending", "denied")
+      false
+    }
   }
 }

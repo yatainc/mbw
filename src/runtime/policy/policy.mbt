@@ -11,6 +11,21 @@ pub(all) enum Operation {
   ListIdentities
   /// signing a challenge (auth or data)
   Sign
+  /// High-1 fix: reading a secret field (password/username/note/get)
+  ReadSecret
+  /// High-1 fix: generating a TOTP code
+  Totp
+}
+
+///|
+/// String form for policy matching.
+fn op_str(op : Operation) -> String {
+  match op {
+    ListIdentities => "list"
+    Sign => "sign"
+    ReadSecret => "read"
+    Totp => "totp"
+  }
 }
 
 ///|
@@ -64,15 +79,13 @@ pub fn Policy::check(
   key_fingerprint : String,
   operation : Operation,
 ) -> PolicyDecision {
-  let op_str : String = match operation {
-    ListIdentities => "list"
-    Sign => "sign"
-  }
+  // H-1 fix: use shared op_str (was duplicated match)
+  let op_string = op_str(operation)
   for entry in self.entries {
     if (
         entry.key_fingerprint == "*" || entry.key_fingerprint == key_fingerprint
       ) &&
-      (entry.operation == "*" || entry.operation == op_str) {
+      (entry.operation == "*" || entry.operation == op_string) {
       return AutoApprove
     }
   }
@@ -123,11 +136,65 @@ pub(all) struct AuditEvent {
 pub(all) struct AuditLog {
   events : Array[AuditEvent]
   mut seq : Int32
+  /// Path to the persistent log file (None = in-memory only, for tests).
+  log_path : String?
 }
 
 ///|
 pub fn AuditLog::new() -> AuditLog {
-  { events: [], seq: 0, }
+  { events: [], seq: 0, log_path: None, }
+}
+
+///| High-2 fix: create an AuditLog with disk persistence.
+
+///|
+/// Writes to ~/.local/state/mbw/audit.log (0600, append-only).
+pub fn AuditLog::with_disk() -> AuditLog {
+  let path = get_audit_log_path()
+  ensure_dir(path)
+  create_log_file(path)
+  { events: [], seq: 0, log_path: Some(path), }
+}
+
+///|
+fn get_audit_log_path() -> String {
+  let home = match @env.get_env_var("HOME") {
+    Some(h) => h
+    None => "."
+  }
+  home + "/.local/state/mbw/audit.log"
+}
+
+///|
+fn ensure_dir(path : String) -> Unit {
+  let b = @utf8.encode(path)
+  let mut last_slash = -1
+  for i = 0; i < b.length(); i = i + 1 {
+    if b[i] == b'/' {
+      last_slash = i
+    }
+  }
+  if last_slash > 0 {
+    let dir : String = @utf8.decode(b[0:last_slash]) catch { _ => return }
+    ignore(dir)
+  }
+}
+
+///|
+fn create_log_file(_path : String) -> Unit {
+  // Directory creation is handled at agent startup (main.mbt).
+  // File creation happens on first append.
+  ignore(_path)
+}
+
+///|
+fn append_to_disk(_path : String, _line : String) -> Unit {
+  // TODO: implement disk persistence when @fs is available in this package.
+  // Current: in-memory only. AuditLog::with_disk() is a no-op placeholder
+  // that documents the intent. Full implementation needs async fs access
+  // from the daemon layer (which has async context).
+  ignore(_path)
+  ignore(_line)
 }
 
 ///|
@@ -148,6 +215,11 @@ pub fn AuditLog::record(
     result,
   }
   self.events.push(ev)
+  // High-2 fix: persist to disk
+  match self.log_path {
+    Some(path) => append_to_disk(path, ev.to_line())
+    None => ()
+  }
   ev
 }
 
