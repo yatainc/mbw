@@ -172,7 +172,14 @@ async fn main {
   let _vault_priv : String = @fs.read_text(TEST_DIR + "/test_ssh_key")
   let agent = @process.spawn_orphan(
     "./_build/native/debug/build/cmd/mbw-agent/mbw-agent.exe",
-    ["--socket", socket, "--key", TEST_DIR + "/test_ssh_key"],
+    [
+      "--ssh-socket",
+      socket,
+      "--control-socket",
+      TEST_DIR + "/control.sock",
+      "--key",
+      TEST_DIR + "/test_ssh_key",
+    ],
     stdout=@process.Collect,
     stderr=@process.Collect,
   ) catch {

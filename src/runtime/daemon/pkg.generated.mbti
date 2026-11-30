@@ -69,6 +69,7 @@ pub fn DaemonState::check_timeout(Self) -> Bool
 pub fn DaemonState::lock(Self) -> Unit
 pub fn DaemonState::new(Int32) -> Self
 pub fn DaemonState::unlock(Self, @vault.VaultKeys) -> Unit
+pub fn DaemonState::unlock_dev(Self) -> Unit
 
 pub(all) struct LoadSshKeysResult {
   keys : Array[VaultKey]

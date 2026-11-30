@@ -63,6 +63,18 @@ pub fn DaemonState::lock(self : DaemonState) -> Unit {
   let _ = self.audit.record("-", "lock", "system", "ok")
 }
 
+///| H-R3-1 fix: dev-mode unlock that sets unlocked_at correctly.
+
+///| Without this, the timeout checker sees elapsed = now - 0 >
+
+///|
+/// lock_timeout and auto-locks after ~1 second.
+pub fn DaemonState::unlock_dev(self : DaemonState) -> Unit {
+  self.locked = false
+  self.unlocked_at = @env.now().reinterpret_as_int64()
+  let _ = self.audit.record("-", "unlock", "system", "dev-mode")
+}
+
 ///| Check if the lock timeout has expired. Returns true if this call
 
 ///|

@@ -41,12 +41,6 @@ fn int_field(j : Json, keys : Array[String]) -> Int32? {
 }
 
 ///|
-fn int_opt_field(j : Json, keys : Array[String]) -> Int32? {
-  match field(j, keys) {
-    Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
-    None => None
-  }
-}
 
 ///|
 fn string_field(j : Json, keys : Array[String]) -> String? {
@@ -57,12 +51,6 @@ fn string_field(j : Json, keys : Array[String]) -> String? {
 }
 
 ///|
-fn string_opt_field(j : Json, keys : Array[String]) -> String? {
-  match field(j, keys) {
-    Some(v) => if v is String(s) { Some(s) } else { None }
-    None => None
-  }
-}
 
 ///|
 pub suberror ApiError {
@@ -90,8 +78,8 @@ pub fn parse_prelogin(j : Json) -> PreloginRes raise ApiError {
       Some(v) => v
       None => raise MissingField("KdfIterations")
     },
-    kdf_memory: int_opt_field(j, ["KdfMemory", "kdfMemory"]),
-    kdf_parallelism: int_opt_field(j, ["KdfParallelism", "kdfParallelism"]),
+    kdf_memory: int_field(j, ["KdfMemory", "kdfMemory"]),
+    kdf_parallelism: int_field(j, ["KdfParallelism", "kdfParallelism"]),
   }
 }
 
@@ -232,8 +220,8 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
       Some(v) => v
       None => raise MissingField("Cipher.Name")
     }
-    let org_id = string_opt_field(cipher, ["OrganizationId", "organizationId"])
-    let item_key = string_opt_field(cipher, ["Key", "key"])
+    let org_id = string_field(cipher, ["OrganizationId", "organizationId"])
+    let item_key = string_field(cipher, ["Key", "key"])
 
     // Extract login fields (type 1)
     let login_j = field(cipher, ["Login", "login"])
@@ -243,25 +231,25 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
       String?,
     ) = match login_j {
       Some(lj) => {
-        let u = string_opt_field(lj, ["Username", "username"])
-        let p = string_opt_field(lj, ["Password", "password"])
-        let t = string_opt_field(lj, ["Totp", "totp"])
+        let u = string_field(lj, ["Username", "username"])
+        let p = string_field(lj, ["Password", "password"])
+        let t = string_field(lj, ["Totp", "totp"])
         (u, p, t)
       }
       None => (None, None, None)
     }
 
     // Extract note (all types can have notes)
-    let note = string_opt_field(cipher, ["Notes", "notes"])
+    let note = string_field(cipher, ["Notes", "notes"])
 
     // Extract SSH key fields (type 5)
     let ssh_key = field(cipher, ["SshKey", "sshKey"])
     let (ssh_priv, ssh_pub, ssh_fp) : (String?, String?, String?) = match
       ssh_key {
       Some(sk) => {
-        let p = string_opt_field(sk, ["PrivateKey", "privateKey"])
-        let pub_k = string_opt_field(sk, ["PublicKey", "publicKey"])
-        let fp = string_opt_field(sk, [
+        let p = string_field(sk, ["PrivateKey", "privateKey"])
+        let pub_k = string_field(sk, ["PublicKey", "publicKey"])
+        let fp = string_field(sk, [
           "KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint",
         ])
         (p, pub_k, fp)

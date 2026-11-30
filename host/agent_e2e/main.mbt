@@ -111,7 +111,14 @@ async fn main {
   // spawn the agent (orphan so it survives independently)
   let agent : @process.OrphanProcess = @process.spawn_orphan(
     AGENT_BIN,
-    ["--socket", socket, "--key", dir + "/key"],
+    [
+      "--ssh-socket",
+      socket,
+      "--control-socket",
+      dir + "/control.sock",
+      "--key",
+      dir + "/key",
+    ],
     stdout=@process.Inherit,
     stderr=@process.Inherit,
   ) catch {
@@ -151,7 +158,7 @@ async fn main {
     "ssh-add -T: OK — OpenSSH signed a challenge through mbw and verified it",
   )
   // ---- negative: dead agent ----
-  let _ = run("pkill", ["-f", "mbw-agent.exe --socket \{socket}"], {})
+  let _ = run("pkill", ["-f", "mbw-agent.exe --ssh-socket \{socket}"], {})
   @async.sleep(100)
   let dead = run("ssh-add", ["-l"], env)
   if dead.exit_code == 0 {

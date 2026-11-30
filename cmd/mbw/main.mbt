@@ -223,14 +223,26 @@ async fn cli_main() -> Int32 {
         }
       }
       match send_control("UNLOCK \{password}") {
-        Some("ok") => {
-          println("unlocked")
-          0
-        }
-        Some(r) => {
-          println("\{r}")
-          1
-        }
+        // H-R3-4: "ok\nwarning: ..." also means success (SSH key
+        // decryption warnings don't make the unlock fail)
+        Some(r) =>
+          if r.has_prefix("ok") {
+            println("unlocked")
+            // print any warning lines to stderr
+            let lines = r.split("\n")
+            let mut first = true
+            for line in lines {
+              if first {
+                first = false
+              } else {
+                println("warning: \{line}")
+              }
+            }
+            0
+          } else {
+            println("\{r}")
+            1
+          }
         None => return fail_with("agent not running — start with: mbw-agent")
       }
     }
@@ -372,8 +384,10 @@ async fn ensure_agent() -> Bool {
       let candidates : Array[String] = [
         home + "/.local/bin/mbw-agent",
         "/usr/local/bin/mbw-agent",
-        "./_build/native/debug/build/cmd/mbw-agent/mbw-agent.exe",
       ]
+      // H-R3-5: CWD-relative paths removed (arbitrary binary execution
+      // from a malicious checkout). Dev builds require MBW_AGENT env.
+      // MBW_AGENT takes precedence above.
       let mut found : String? = None
       for c in candidates {
         if @fs.exists(c) {
@@ -393,8 +407,10 @@ async fn ensure_agent() -> Bool {
   let _agent = @process.spawn_orphan(
     path,
     [],
-    stdout=@process.Collect,
-    stderr=@process.Collect,
+    // M-R3-7: Discard instead of Collect (no one reads the pipes;
+    // Collect would block the agent if it writes >64KB to stderr)
+    stdout=@process.Discard,
+    stderr=@process.Discard,
   ) catch {
     _ => return false
   }

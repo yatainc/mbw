@@ -327,17 +327,13 @@ async fn control_sync(rt : AgentRuntime) -> String {
     None => return "ERROR sync: no vault keys"
   }
   let result = load_ssh_keys(sync, vault_keys)
-  // re-seal SSH keys with the existing session key
+  // re-seal SSH keys with the existing session key (M-R3-1: use seal_all)
   let session = match rt.session {
     Some(s) => s
     None => return "ERROR sync: no session"
   }
-  let enc_keys : Array[SealedSshKey] = []
-  for key in result.keys {
-    let sk = seal_key(session, key.priv_, key.comment) catch {
-      _ => return "ERROR sync: key sealing failed"
-    }
-    enc_keys.push(sk)
+  let enc_keys = seal_all(session, result.keys) catch {
+    _ => return "ERROR sync: key sealing failed"
   }
   rt.sync = Some(sync)
   rt.encrypted_keys = enc_keys
@@ -351,99 +347,76 @@ fn control_get_field(
   name : String,
   field : String,
 ) -> String {
-  if rt.daemon.locked {
-    return "ERROR locked"
+  // M-R3-2: use shared guards + find_cipher (was 20+ lines of inline
+  // locked/sync/vault_keys checks + name-matching loop)
+  let (sync, vault_keys) = match unlocked_context(rt) {
+    Ok(v) => v
+    Err(msg) => return msg
   }
-  let sync = match rt.sync {
-    Some(s) => s
-    None => return "ERROR no sync data"
+  let entry = match find_cipher(sync, vault_keys, name) {
+    Some(e) => e
+    None => return "ERROR item not found: \{name}"
   }
-  let vault_keys = match rt.daemon.vault_keys {
-    Some(vk) => vk
-    None => return "ERROR no vault keys"
+  let field_enc : String? = match field {
+    "password" => entry.login_password
+    "username" => entry.login_username
+    "note" => entry.note
+    _ => None
   }
-
-  // find item by name (encrypted name is matched after decryption)
-  for entry in sync.cipher_entries {
-    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
-    let display_name = match plain_name {
-      Some(p) => p
-      None => entry.name
-    }
-    if display_name == name || entry.name == name {
-      // decrypt the requested field
-      let field_enc : String? = match field {
-        "password" => entry.login_password
-        "username" => entry.login_username
-        "note" => entry.note
-        _ => None
-      }
-      let value = decrypt_cipher_field(vault_keys, entry, field_enc)
-      return match value {
-        Some(v) => v
-        None => "ERROR field not found: \{field}"
-      }
-    }
+  let value = decrypt_cipher_field(vault_keys, entry, field_enc)
+  match value {
+    Some(v) => v
+    None => "ERROR field not found: \{field}"
   }
-  "ERROR item not found: \{name}"
 }
 
 ///|
 /// GET: full item info (multi-line).
 fn control_get_item(rt : AgentRuntime, name : String) -> String {
-  if rt.daemon.locked {
-    return "ERROR locked"
+  let (sync, vault_keys) = match unlocked_context(rt) {
+    Ok(v) => v
+    Err(msg) => return msg
   }
-  let sync = match rt.sync {
-    Some(s) => s
-    None => return "ERROR no sync data"
+  let entry = match find_cipher(sync, vault_keys, name) {
+    Some(e) => e
+    None => return "ERROR item not found: \{name}"
   }
-  let vault_keys = match rt.daemon.vault_keys {
-    Some(vk) => vk
-    None => return "ERROR no vault keys"
+  let mut out : String = ""
+  out = out + "id: \{entry.id}\n"
+  let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
+  let display_name = match plain_name {
+    Some(p) => p
+    None => entry.name
   }
-
-  for entry in sync.cipher_entries {
-    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
-    let display_name = match plain_name {
-      Some(p) => p
-      None => entry.name
+  out = out + "name: \{display_name}\n"
+  out = out + "type: \{entry.cipher_type}\n"
+  if entry.cipher_type == 1 {
+    let u = decrypt_cipher_field(vault_keys, entry, entry.login_username)
+    let u_str : String = match u {
+      Some(v) => v
+      None => "-"
     }
-    if display_name == name || entry.name == name {
-      let mut out : String = ""
-      out = out + "id: \{entry.id}\n"
-      out = out + "name: \{display_name}\n"
-      out = out + "type: \{entry.cipher_type}\n"
-      if entry.cipher_type == 1 {
-        let u = decrypt_cipher_field(vault_keys, entry, entry.login_username)
-        let u_str : String = match u {
-          Some(v) => v
-          None => "-"
-        }
-        out = out + "username: \{u_str}\n"
-        let p = decrypt_cipher_field(vault_keys, entry, entry.login_password)
-        let p_str : String = match p {
-          Some(v) => v
-          None => "-"
-        }
-        out = out + "password: \{p_str}\n"
-      }
-      if entry.cipher_type == 5 {
-        let pk = decrypt_cipher_field(vault_keys, entry, entry.ssh_public_key)
-        let pk_str : String = match pk {
-          Some(v) => v
-          None => "-"
-        }
-        out = out + "pubkey: \{pk_str}\n"
-      }
-      let n = decrypt_cipher_field(vault_keys, entry, entry.note)
-      if n is Some(note_text) {
-        out = out + "note: \{note_text}\n"
-      }
-      return out
+    out = out + "username: \{u_str}\n"
+    let p = decrypt_cipher_field(vault_keys, entry, entry.login_password)
+    let p_str : String = match p {
+      Some(v) => v
+      None => "-"
     }
+    out = out + "password: \{p_str}\n"
   }
-  "ERROR item not found: \{name}"
+  if entry.cipher_type == 5 {
+    let pk = decrypt_cipher_field(vault_keys, entry, entry.ssh_public_key)
+    let pk_str : String = match pk {
+      Some(v) => v
+      None => "-"
+    }
+    out = out + "pubkey: \{pk_str}\n"
+  }
+  let n = decrypt_cipher_field(vault_keys, entry, entry.note)
+  if n is Some(note_text) {
+    out = out + "note: \{note_text}\n"
+  }
+  out
 }
 
 ///|
@@ -679,4 +652,43 @@ fn control_totp(rt : AgentRuntime, name : String) -> String {
     }
   }
   "ERROR item not found: \{name}"
+}
+
+///| M-R3-2: Find a cipher by name (decrypted or raw). Shared by
+
+///|
+/// PASSWORD/USERNAME/NOTE/GET/TOTP handlers.
+fn find_cipher(
+  sync : @api.SyncData,
+  vault_keys : @vault.VaultKeys,
+  name : String,
+) -> @api.SyncCipherEntry? {
+  for entry in sync.cipher_entries {
+    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
+    let display_name = match plain_name {
+      Some(p) => p
+      None => entry.name
+    }
+    if display_name == name || entry.name == name {
+      return Some(entry)
+    }
+  }
+  None
+}
+
+///| M-R3-2: Common guard for field-access commands. Returns
+
+///|
+/// (sync, vault_keys) or an error message.
+fn unlocked_context(
+  rt : AgentRuntime,
+) -> Result[(@api.SyncData, @vault.VaultKeys), String] {
+  if rt.daemon.locked {
+    return Err("ERROR locked")
+  }
+  match (rt.sync, rt.daemon.vault_keys) {
+    (Some(s), Some(vk)) => Ok((s, vk))
+    (None, _) => Err("ERROR no sync data")
+    _ => Err("ERROR no vault keys")
+  }
 }

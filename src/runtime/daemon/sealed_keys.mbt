@@ -226,3 +226,13 @@ pub fn unseal_key(
 pub fn SessionKeys::wipe(self : SessionKeys) -> Unit {
   self.key.wipe()
 }
+
+///| M-R3-3: Bytes is immutable in MoonBit — cannot zero in place.
+
+///| Documented limitation: plaintext key material relies on GC
+
+///| collection (non-deterministic timing). The sealed (encrypted)
+
+///| form is the only persistent representation. Session key uses
+
+///| Cipher::wipe() which IS supported by mooncrypt.

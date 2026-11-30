@@ -97,7 +97,13 @@ async fn serve_ssh_connection(
     // (policy check + audit + sealed key unseal all in one place)
     let response : @msg.AgentResponse = if rt.dev_mode {
       // Dev mode: plaintext keys from --key files (no vault)
-      @agent.handle_request(rt.store, body)
+      // M-R3-5: dev mode also goes through policy/audit
+      @agent.handle_request_with_policy(
+        rt.store,
+        rt.daemon.policy,
+        rt.daemon.audit,
+        body,
+      )
     } else {
       // Vault mode: sealed SSH keys (policy + audit + in-memory encryption)
       @daemon.handle_agent_request(rt, body)
@@ -227,7 +233,18 @@ async fn load_dev_keys(
         return false
       }
     }
-    rt.store.add_openssh(text, file) catch {
+    // Prefer the key's own embedded comment; fall back to the filename
+    let effective : String = try {
+      let (_, embedded) = @keys.parse_openssh_private_with_comment(text)
+      if embedded.length() > 0 {
+        embedded
+      } else {
+        file
+      }
+    } catch {
+      _ => file
+    }
+    rt.store.add_openssh(text, effective) catch {
       _ => {
         println("error: bad key \{file}")
         return false
@@ -284,8 +301,10 @@ async fn main {
       return
     }
     // Dev mode: treat as unlocked (no vault, but keys loaded)
+    // H-R3-1 fix: use unlock_dev to set unlocked_at (prevents auto-lock
+    // after ~1 second from the timeout checker)
     rt.dev_mode = true
-    rt.daemon.locked = false
+    rt.daemon.unlock_dev()
     println(
       "mbw-agent: \{rt.store.entries.length()} dev key(s) on \{ssh_socket}",
     )
