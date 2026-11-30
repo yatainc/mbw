@@ -21,7 +21,8 @@ ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供�
 | 読み取り専用 | 書き込み API を持たない。Vaultwarden 1.37+ の 422 問題を構造的に回避 |
 | 認証 | API key(client_id/secret、env または config)。2FA は TOTP(env)のみ |
 | unlock | env / file / stdin の 3 経路 + **Touch ID(macOS、主経路)**。pinentry プロトコルは実装しない |
-| Touch ID | **Keychain 方式**(macOS): user_key を Keychain に kSecAccessControlBiometryCurrentSet で保存。再解錠時に Touch ID 発火。ECIES は廃止(複雑すぎた)。SSH 鍵はメモリ内で暗号化保持、署名時のみ復号・ゼロ化(案1)。Linux/headless は Touch ID なしで動作 |
+| Touch ID | **SecKey ECIES 方式**(macOS): SE鍵ペアをKeychain(kSecAttrTokenIDSecureEnclave + biometryCurrentSet)で保持し、user_key を `SecKeyCreateEncryptedData/SecKeyCreateDecryptedData`(Apple内蔵ECIES)でwrap/unwrap。再解錠時に Touch ID 発火。自前ECDH+HKDF+AES-GCMは廃止。SSH 鍵はメモリ内で暗号化保持、署名時のみ復号・ゼロ化。Linux/headless は Touch ID なしで動作 |
+| Touch ID 軽減策 | Hardened Runtime + Library Validation、専用最小ヘルパー(TCB縮小)、per-use再導出(キャッシュゼロ)、mlock+VM_PROT_NONE+ゼロ化、HKDF per-session salt。中間鍵のプロセス内露出は Apple API の原理的制約(PCC と同等路線) |
 | peer 識別 | **持たない**(macOS に SO_PEERCRED なし)。ポリシーは 鍵×操作、監査の peer は `unknown` |
 | 設定 | JSON 1 ファム(src/config)。TOML は使わない |
 | クライアントバージョン | sync リクエストは新しめのバージョンを広告(Vaultwarden の SSH 鍵 gating 回避) |

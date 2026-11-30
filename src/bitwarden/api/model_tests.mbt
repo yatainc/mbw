@@ -52,7 +52,7 @@ test "sync: profile + one ssh key entry, mixed case" {
     "\"organizations\":[{\"Id\":\"org-1\",\"key\":\"4.zz\"}]" +
     "}," +
     "\"Ciphers\":[" +
-    "{\"Id\":\"cipher-1\",\"Name\":\"2.xx|yy|zz\"," +
+    "{\"Id\":\"cipher-1\",\"Type\":5,\"Name\":\"2.xx|yy|zz\"," +
     "\"sshKey\":{" +
     "\"privateKey\":\"2.pk1|pk2|pk3\"," +
     "\"publicKey\":\"2.pub1|pub2|pub3\"," +
@@ -100,7 +100,7 @@ test "sync: org cipher entry carries organizationId" {
   let fixture : String = "{" +
     "\"Profile\":{\"Key\":\"k\",\"PrivateKey\":\"p\",\"Organizations\":[]}," +
     "\"ciphers\":[{" +
-    "\"id\":\"c1\",\"name\":\"n\",\"organizationId\":\"org-9\"," +
+    "\"id\":\"c1\",\"name\":\"n\",\"type\":5,\"organizationId\":\"org-9\"," +
     "\"sshKey\":{\"privateKey\":\"x\"}}]}"
   let j = parse_ok(fixture)
   let data = parse_sync(j)

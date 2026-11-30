@@ -59,9 +59,26 @@ pub(all) struct PreloginRes {
 }
 
 #derive(@debug.Debug)
+pub(all) struct SyncCipherEntry {
+  id : String
+  name : String
+  cipher_type : Int32
+  organization_id : String?
+  key : String?
+  login_username : String?
+  login_password : String?
+  login_totp : String?
+  note : String?
+  ssh_private_key : String?
+  ssh_public_key : String?
+  ssh_fingerprint : String?
+}
+
+#derive(@debug.Debug)
 pub(all) struct SyncData {
   profile : SyncProfile
   ssh_key_entries : Array[SyncSshKeyEntry]
+  cipher_entries : Array[SyncCipherEntry]
 }
 
 #derive(@debug.Debug)

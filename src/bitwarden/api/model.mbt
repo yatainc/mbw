@@ -127,6 +127,28 @@ pub(all) struct SyncSshKeyEntry {
   fingerprint : String?
 }
 
+///| A vault cipher entry (any type). For SSH keys (type 5), the ssh_key
+///| field is populated. For logins (type 1), login fields are populated.
+#derive(Debug)
+pub(all) struct SyncCipherEntry {
+  id : String
+  name : String
+  ///| Cipher type: 1=Login, 2=SecureNote, 3=Card, 4=Identity, 5=SshKey
+  cipher_type : Int
+  organization_id : String?
+  ///| EncString-protected item key, when the cipher has one.
+  key : String?
+  ///| EncString-protected fields (per type). None = not set.
+  login_username : String?
+  login_password : String?
+  login_totp : String?
+  note : String?
+  ///| SSH key specific fields.
+  ssh_private_key : String?
+  ssh_public_key : String?
+  ssh_fingerprint : String?
+}
+
 ///| The sync response profile.
 #derive(Debug)
 pub(all) struct SyncProfile {
@@ -143,6 +165,8 @@ pub(all) struct SyncProfile {
 pub(all) struct SyncData {
   profile : SyncProfile
   ssh_key_entries : Array[SyncSshKeyEntry]
+  ///| All cipher entries (including SSH keys) for CLI access.
+  cipher_entries : Array[SyncCipherEntry]
 }
 
 pub fn parse_sync(j : Json) -> SyncData raise ApiError {
@@ -192,31 +216,86 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
     _ => abort("unreachable")
   }
   let entries : Array[SyncSshKeyEntry] = []
+  let cipher_entries : Array[SyncCipherEntry] = []
   for cipher in cipher_arr {
     // deleted ciphers are skipped (rbw: deleted_date is Some -> None)
     // Only skip if deletedDate has an actual (non-null) value
     if (field(cipher, ["DeletedDate", "deletedDate"])) is Some(String(_)) {
       continue
     }
-    let ssh_key = match field(cipher, ["SshKey", "sshKey"]) {
+    let cipher_type = match int_field(cipher, ["Type", "type"]) {
       Some(v) => v
-      None => continue
+      None => continue // no type = malformed, skip
     }
-    entries.push({
-      id: match string_field(cipher, ["Id", "id"]) {
-        Some(v) => v
-        None => raise MissingField("Cipher.Id")
-      },
-      name: match string_field(cipher, ["Name", "name"]) {
-        Some(v) => v
-        None => raise MissingField("Cipher.Name")
-      },
-      organization_id: string_opt_field(cipher, ["OrganizationId", "organizationId"]),
-      key: string_opt_field(cipher, ["Key", "key"]),
-      private_key: string_opt_field(ssh_key, ["PrivateKey", "privateKey"]),
-      public_key: string_opt_field(ssh_key, ["PublicKey", "publicKey"]),
-      fingerprint: string_opt_field(ssh_key, ["KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint"]),
+    let id = match string_field(cipher, ["Id", "id"]) {
+      Some(v) => v
+      None => raise MissingField("Cipher.Id")
+    }
+    let name = match string_field(cipher, ["Name", "name"]) {
+      Some(v) => v
+      None => raise MissingField("Cipher.Name")
+    }
+    let org_id = string_opt_field(cipher, ["OrganizationId", "organizationId"])
+    let item_key = string_opt_field(cipher, ["Key", "key"])
+
+    // Extract login fields (type 1)
+    let login_j = field(cipher, ["Login", "login"])
+    let (login_username, login_password, login_totp) : (String?, String?, String?) = match login_j {
+      Some(lj) => {
+        let u = string_opt_field(lj, ["Username", "username"])
+        let p = string_opt_field(lj, ["Password", "password"])
+        let t = string_opt_field(lj, ["Totp", "totp"])
+        (u, p, t)
+      }
+      None => (None, None, None)
+    }
+
+    // Extract note (all types can have notes)
+    let note = string_opt_field(cipher, ["Notes", "notes"])
+
+    // Extract SSH key fields (type 5)
+    let ssh_key = field(cipher, ["SshKey", "sshKey"])
+    let (ssh_priv, ssh_pub, ssh_fp) : (String?, String?, String?) = match ssh_key {
+      Some(sk) => {
+        let p = string_opt_field(sk, ["PrivateKey", "privateKey"])
+        let pub_k = string_opt_field(sk, ["PublicKey", "publicKey"])
+        let fp = string_opt_field(sk, ["KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint"])
+        (p, pub_k, fp)
+      }
+      None => (None, None, None)
+    }
+
+    cipher_entries.push({
+      id,
+      name,
+      cipher_type,
+      organization_id: org_id,
+      key: item_key,
+      login_username,
+      login_password,
+      login_totp,
+      note,
+      ssh_private_key: ssh_priv,
+      ssh_public_key: ssh_pub,
+      ssh_fingerprint: ssh_fp,
     })
+
+    // SSH key entries for the agent
+    if cipher_type == 5 {
+      let ssh_key = match field(cipher, ["SshKey", "sshKey"]) {
+        Some(v) => v
+        None => continue
+      }
+      entries.push({
+        id,
+        name,
+        organization_id: org_id,
+        key: item_key,
+        private_key: string_opt_field(ssh_key, ["PrivateKey", "privateKey"]),
+        public_key: string_opt_field(ssh_key, ["PublicKey", "publicKey"]),
+        fingerprint: string_opt_field(ssh_key, ["KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint"]),
+      })
+    }
   }
-  { profile, ssh_key_entries: entries }
+  { profile, ssh_key_entries: entries, cipher_entries }
 }
