@@ -227,3 +227,21 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   rbw 1.15.0(nixpkgs)をローカル bit-for-bit オラクルにする。テストアカウントは API 登録し、
   登録ペイロードの暗号化を mbw 自身で生成。SSH 鍵アイテム作成は Vaultwarden 1.37 の
   encryptedFor 必須(#385)に対応。残る外部依存は GitHub Verified と Mac のみ(P2E)。
+- 2026-11-30: **レビューラウンド2完了(Critical 1 + High 4 + Medium 9 + Low 10全対応)**。
+  - C-3: DaemonState.ssh_keys削除(平文鍵の常駐を排除。LIST/STATUSはencrypted_keysから)
+  - H-6: UNLOCK/LOCK競合ガード(unlockingフラグ)
+  - H-7: length-prefixed control protocol(空行含むNOTE/GETの切り詰め修正)
+  - H-8: policy/audit配線(sign pathでpolicy check + audit記録)
+  - H-9: パスワード末尾スペース保全(trimからspace除去)
+  - M-1: SyncSshKeyEntry平行構造体削除(cipher_entries type==5 filter)
+  - M-3: CLI dispatch統一 + searchスタブ削除
+  - M-4: 死分岐削除 + parse_args 4重複→単一match
+  - M-5/L-6: let r = ...; r 中間変数削除
+  - M-7: control_sync seal_all使用
+  - M-10: 署名ディスパッチをdaemon層に移動(handle_agent_request)
+  - M-12: CLI exit codes(失敗時exit 1)
+  - M-13: lock/check_timeout clear_secret_state共通化
+  - L-2/7/9: Swift cleanup + dead API + stderr helper
+  - L-10: RSA roundtrip test + garbage rejection test
+  - L-12: SealedSshKey blob cache(to_blob再計算回避)
+  未対応: H-4(se_wrap argv、P2E)、M-5完全版(split_once)、L-15(CLI timeout)
