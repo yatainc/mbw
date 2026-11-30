@@ -56,6 +56,10 @@ pub(all) struct AgentRuntime {
   config : @config.Config
   /// Set to false by STOP to exit the main loop.
   mut running : Bool
+  /// H-6 fix: true while an UNLOCK sequence is in flight.
+  /// LOCK during UNLOCK returns an error instead of silently being
+  /// overridden by the UNLOCK completing afterwards.
+  mut unlocking : Bool
 }
 
 ///|
@@ -69,6 +73,7 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
     store: @agent.AgentKeyStore::new(),
     config,
     running: true,
+    unlocking: false,
   }
 }
 
@@ -139,10 +144,13 @@ pub async fn handle_agent_control(
   match cmd {
     "PING" => "pong"
     "STATUS" => control_status(rt)
-    "LOCK" => {
-      AgentRuntime::lock(rt)
-      "ok"
-    }
+    "LOCK" =>
+      if rt.unlocking {
+        "ERROR lock: unlock in progress"
+      } else {
+        AgentRuntime::lock(rt)
+        "ok"
+      }
     "LIST" =>
       if rt.daemon.locked {
         "ERROR locked"
@@ -193,6 +201,14 @@ fn control_status(rt : AgentRuntime) -> String {
 ///|
 /// UNLOCK: derive keys from password, login, sync, load SSH keys.
 async fn control_unlock(rt : AgentRuntime, password : String) -> String {
+  if rt.unlocking {
+    return "ERROR unlock: already in progress"
+  }
+  rt.unlocking = true
+  defer {
+    rt.unlocking = false
+    ()
+  }
   if password.length() == 0 {
     return "ERROR unlock: no password"
   }

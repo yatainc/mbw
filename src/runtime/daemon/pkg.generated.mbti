@@ -39,6 +39,7 @@ pub(all) struct AgentRuntime {
   mut store : @agent.AgentKeyStore
   config : @config.Config
   mut running : Bool
+  mut unlocking : Bool
 }
 pub fn AgentRuntime::check_timeout(Self) -> Unit
 pub fn AgentRuntime::lock(Self) -> Unit
