@@ -286,7 +286,12 @@ async fn cli_main() -> Int32 {
       match send_control("GET \{args[1]}") {
         Some(r) => {
           println("\{r}")
-          0
+          // P0-2 (H-1/M-12): exit 1 on error
+          if r.has_prefix("ERROR") {
+            1
+          } else {
+            0
+          }
         }
         None => return fail_with("agent not running")
       }
@@ -299,7 +304,12 @@ async fn cli_main() -> Int32 {
       match send_control("\{cmd.to_upper()} \{args[1]}") {
         Some(r) => {
           println("\{r}")
-          0
+          // P0-2 (H-1/M-12): exit 1 on error (locked, not found, denied)
+          if r.has_prefix("ERROR") {
+            1
+          } else {
+            0
+          }
         }
         None => return fail_with("agent not running")
       }
@@ -383,7 +393,9 @@ async fn ensure_agent() -> Bool {
         None => "."
       }
       let candidates : Array[String] = [
-        home + "/.local/bin/mbw-agent",
+        // P0-1 (High-3/C-1): user-writable bin path REMOVED
+        // allows master password theft via trojan agent.
+        // Only MBW_AGENT env or admin-owned paths are allowed.
         "/usr/local/bin/mbw-agent",
       ]
       // H-R3-5: CWD-relative paths removed (arbitrary binary execution

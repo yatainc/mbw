@@ -40,14 +40,9 @@ async fn se_helper_path() -> String? {
   match @env.get_env_var("MBW_SE_HELPER") {
     Some(path) => if @fs.exists(path) { Some(path) } else { None }
     None => {
-      let home = match @env.get_env_var("HOME") {
-        Some(h) => h
-        None => return None
-      }
+      // P0-1: user-writable paths removed. MBW_SE_HELPER env for dev.
       let candidates : Array[String] = [
-        home + "/.local/bin/mbw-se-helper",
-        "/usr/local/bin/mbw-se-helper",
-        "/opt/homebrew/bin/mbw-se-helper",
+        "/usr/local/bin/mbw-se-helper", "/opt/homebrew/bin/mbw-se-helper",
       ]
       for c in candidates {
         if @fs.exists(c) {

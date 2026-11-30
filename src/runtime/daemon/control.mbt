@@ -367,8 +367,14 @@ fn control_get_field(
   }
   let value = decrypt_cipher_field(vault_keys, entry, field_enc)
   match value {
-    Some(v) => v
-    None => "ERROR field not found: \{field}"
+    Some(v) => {
+      audit_secret_result(rt, name, ReadSecret, "ok")
+      v
+    }
+    None => {
+      audit_secret_result(rt, name, ReadSecret, "field-not-found")
+      "ERROR field not found: \{field}"
+    }
   }
 }
 
@@ -692,20 +698,14 @@ fn check_secret_access(
   item_name : String,
   op : @policy.Operation,
 ) -> Bool {
+  // P0-3 (H-2): policy check only. Audit is recorded by the caller
+  // AFTER the operation result is known (prevents false "ok" records
+  // for failed reads).
   let fp = "item:\{item_name}"
   match rt.daemon.policy.check(fp, op) {
-    AutoApprove => {
-      let op_string : String = match op {
-        ReadSecret => "read"
-        Totp => "totp"
-        _ => "unknown"
-      }
-      let ev = rt.daemon.audit.record(item_name, op_string, "auto", "ok")
-      // High-2: persist to disk
-      let _ = ev
-      true
-    }
+    AutoApprove => true
     RequireApproval(_) => {
+      // Policy denied — record this (denied IS the final result)
       let op_string : String = match op {
         ReadSecret => "read"
         Totp => "totp"
@@ -715,4 +715,22 @@ fn check_secret_access(
       false
     }
   }
+}
+
+///| P0-3: Record the final result of a secret access operation.
+
+///|
+/// Called by handlers after the operation completes (success or error).
+fn audit_secret_result(
+  rt : AgentRuntime,
+  item_name : String,
+  op : @policy.Operation,
+  result : String,
+) -> Unit {
+  let op_string : String = match op {
+    ReadSecret => "read"
+    Totp => "totp"
+    _ => "unknown"
+  }
+  let _ = rt.daemon.audit.record(item_name, op_string, "auto", result)
 }

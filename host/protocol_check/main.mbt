@@ -41,5 +41,18 @@ async fn main {
     @env.exit(1)
   }
   println("OK: Response is length-prefixed")
+  // P0-1 guard: auto-spawn must NOT include ~/.local/bin (user-writable)
+  // Check for the specific user-writable path pattern (not /usr/local/bin which is admin-owned)
+  if cli_src.contains("~/.local/bin") {
+    println(
+      "FAIL: auto-spawn includes ~/.local/bin (master password theft risk)",
+    )
+    println(
+      "  Remove 'home + \"/local/bin/mbw-agent\"' from ensure_agent candidates",
+    )
+    @env.exit(1)
+  }
+  println("OK: auto-spawn excludes ~/.local/bin (user-writable path)")
+
   println("protocol_check: PASS")
 }
