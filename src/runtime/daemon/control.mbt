@@ -1,0 +1,423 @@
+///| Extended control protocol for the mbw-agent daemon (Phase A).
+
+///| Line-based over UDS. Each command is one line; the response is
+
+///| one or more lines, terminated by a blank line or EOF.
+
+///|
+
+///| Commands:
+
+///|   STATUS              → "locked" | "unlocked <N> keys <M> items"
+
+///|   LOCK                → "ok"
+
+///|   LIST                → one fingerprint per line
+
+///|   UNLOCK <password>   → "ok" | "ERROR <reason>"
+
+///|   PASSWORD <name>     → plaintext password (1 line) | "ERROR not found"
+
+///|   USERNAME <name>     → username (1 line) | "ERROR not found"
+
+///|   TOTP <name>         → "ERROR not implemented" (TOTP generation TBD)
+
+///|   NOTE <name>         → note text (multi-line) | "ERROR not found"
+
+///|   GET <name>          → multi-line item info
+
+///|   SYNC                → "ok" | "ERROR <reason>"
+
+///|   STOP                → "ok" (agent exits)
+
+///|   PING                → "pong" (liveness check)
+
+///| The shared runtime state for the mbw-agent daemon.
+
+///| Holds the vault state (DaemonState), the sync cache, the agent
+
+///|
+/// key store (rebuilt on unlock), and the config.
+pub(all) struct AgentRuntime {
+  /// Vault lock state + key hierarchy + SSH keys.
+  mut daemon : DaemonState
+  /// Cached sync response (for PASSWORD/GET/NOTE). None when locked.
+  mut sync : @api.SyncData?
+  /// Access token for re-sync. None when locked/logged out.
+  mut token : String?
+  /// The agent key store — rebuilt on unlock, cleared on lock.
+  mut store : @agent.AgentKeyStore
+  /// Server config (base_url, email, socket paths, lock_timeout).
+  config : @config.Config
+  /// Set to false by STOP to exit the main loop.
+  mut running : Bool
+}
+
+///|
+pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
+  {
+    daemon: DaemonState::new(config.lock_timeout),
+    sync: None,
+    token: None,
+    store: @agent.AgentKeyStore::new(),
+    config,
+    running: true,
+  }
+}
+
+///| Handle a single control command (async — UNLOCK/SYNC do API calls).
+
+///| Returns the response string (may be multi-line; caller writes it
+
+///|
+/// followed by a blank line).
+pub async fn handle_agent_control(
+  rt : AgentRuntime,
+  command : String,
+) -> String {
+  let b = @utf8.encode(command)
+  // trim trailing whitespace/newline
+  let mut end = b.length()
+  while end > 0 &&
+        (b[end - 1] == b'\n' || b[end - 1] == b'\r' || b[end - 1] == b' ') {
+    end = end - 1
+  }
+  let line : String = @utf8.decode(b[0:end]) catch {
+    _ => return "ERROR bad input"
+  }
+
+  // Split into command + rest
+  let (cmd, rest) = split_first_word(line)
+
+  match cmd {
+    "PING" => "pong"
+    "STATUS" => control_status(rt)
+    "LOCK" => {
+      rt.daemon.lock()
+      rt.sync = None
+      rt.token = None
+      rt.store = @agent.AgentKeyStore::new()
+      "ok"
+    }
+    "LIST" =>
+      if rt.daemon.locked {
+        "ERROR locked"
+      } else if rt.daemon.ssh_keys.length() == 0 {
+        "no keys"
+      } else {
+        let mut lines : String = ""
+        for key in rt.daemon.ssh_keys {
+          lines = lines +
+            key.priv_.public().fingerprint() +
+            " " +
+            key.comment +
+            "\n"
+        }
+        lines
+      }
+    "UNLOCK" => {
+      let r = control_unlock(rt, rest)
+      r
+    }
+    "PASSWORD" => control_get_field(rt, rest, "password")
+    "USERNAME" => control_get_field(rt, rest, "username")
+    "NOTE" => control_get_field(rt, rest, "note")
+    "GET" => control_get_item(rt, rest)
+    "SYNC" => {
+      let r = control_sync(rt)
+      r
+    }
+    "STOP" => {
+      rt.running = false
+      "ok"
+    }
+    "TOTP" => "ERROR not implemented"
+    _ => "ERROR unknown command: \{cmd}"
+  }
+}
+
+///|
+/// STATUS response.
+fn control_status(rt : AgentRuntime) -> String {
+  if rt.daemon.locked {
+    "locked"
+  } else {
+    let items = match rt.sync {
+      Some(s) => s.cipher_entries.length()
+      None => 0
+    }
+    "unlocked \{rt.daemon.ssh_keys.length()} keys \{items} items"
+  }
+}
+
+///|
+/// UNLOCK: derive keys from password, login, sync, load SSH keys.
+async fn control_unlock(rt : AgentRuntime, password : String) -> String {
+  if password.length() == 0 {
+    return "ERROR unlock: no password"
+  }
+  let cfg = rt.config
+
+  // endpoints
+  let endpoints : @api.Endpoints = {
+    api: cfg.base_url + "/api",
+    identity: cfg.base_url + "/identity",
+  }
+
+  // prelogin: get KDF params
+  let prelogin = @api.prelogin(endpoints, cfg.email) catch {
+    _ => return "ERROR unlock: prelogin failed (check base_url and network)"
+  }
+
+  // derive keys
+  let kdf : @kdf.Kdf = if prelogin.kdf == 0 {
+    @kdf.Pbkdf2Sha256(prelogin.kdf_iterations)
+  } else {
+    let memory = match prelogin.kdf_memory {
+      Some(m) => m
+      None => 64
+    }
+    let parallelism = match prelogin.kdf_parallelism {
+      Some(p) => p
+      None => 4
+    }
+    @kdf.Argon2id(prelogin.kdf_iterations, memory, parallelism)
+  }
+  let keys = @kdf.derive_keys(cfg.email, password, kdf) catch {
+    _ => return "ERROR unlock: KDF failed"
+  }
+
+  // login
+  let auth_hash_b64 = @base64.encode(keys.auth_hash)
+  let token = @api.login(
+    endpoints,
+    cfg.email,
+    auth_hash_b64,
+    "mbw-agent",
+    None,
+    None,
+  ) catch {
+    @api.HttpError::Status(code, _) =>
+      return "ERROR unlock: login failed (HTTP \{code})"
+    _ => return "ERROR unlock: login failed"
+  }
+
+  // sync
+  let sync = @api.sync(endpoints, token.access_token) catch {
+    _ => return "ERROR unlock: sync failed"
+  }
+
+  // vault unlock
+  let stretched : @vault.KeySet = {
+    enc_key: keys.enc_key,
+    mac_key: keys.mac_key,
+  }
+  let vault_keys = @vault.unlock(
+    stretched,
+    sync.profile.key,
+    sync.profile.private_key,
+    sync.profile.organizations,
+  ) catch {
+    IncorrectPassword => return "ERROR unlock: incorrect password"
+    Malformed(msg) => return "ERROR unlock: vault malformed: \{msg}"
+  }
+
+  // load SSH keys
+  let result = load_ssh_keys(sync, vault_keys)
+  // update runtime state
+  rt.daemon.unlock(vault_keys, result.keys)
+  rt.sync = Some(sync)
+  rt.token = Some(token.access_token)
+  rt.store = vault_keys_to_agent_store(result.keys)
+
+  // report failures
+  if result.failed.length() > 0 {
+    let mut warnings : String = "ok"
+    for (id, reason) in result.failed {
+      warnings = warnings + "\nwarning: \{id}: \{reason}"
+    }
+    warnings
+  } else {
+    "ok"
+  }
+}
+
+///|
+/// SYNC: re-fetch vault data using the stored token.
+async fn control_sync(rt : AgentRuntime) -> String {
+  if rt.daemon.locked {
+    return "ERROR locked"
+  }
+  let token = match rt.token {
+    Some(t) => t
+    None => return "ERROR sync: no token"
+  }
+  let cfg = rt.config
+  let endpoints : @api.Endpoints = {
+    api: cfg.base_url + "/api",
+    identity: cfg.base_url + "/identity",
+  }
+  let sync = @api.sync(endpoints, token) catch {
+    _ => return "ERROR sync: failed"
+  }
+
+  // re-load SSH keys with existing vault keys
+  let vault_keys = match rt.daemon.vault_keys {
+    Some(vk) => vk
+    None => return "ERROR sync: no vault keys"
+  }
+  let result = load_ssh_keys(sync, vault_keys)
+  rt.sync = Some(sync)
+  rt.daemon.ssh_keys = result.keys
+  rt.store = vault_keys_to_agent_store(result.keys)
+  "ok"
+}
+
+///|
+/// PASSWORD/USERNAME/NOTE: decrypt a field of a named item.
+fn control_get_field(
+  rt : AgentRuntime,
+  name : String,
+  field : String,
+) -> String {
+  if rt.daemon.locked {
+    return "ERROR locked"
+  }
+  let sync = match rt.sync {
+    Some(s) => s
+    None => return "ERROR no sync data"
+  }
+  let vault_keys = match rt.daemon.vault_keys {
+    Some(vk) => vk
+    None => return "ERROR no vault keys"
+  }
+
+  // find item by name (encrypted name is matched after decryption)
+  for entry in sync.cipher_entries {
+    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
+    let display_name = match plain_name {
+      Some(p) => p
+      None => entry.name
+    }
+    if display_name == name || entry.name == name {
+      // decrypt the requested field
+      let field_enc : String? = match field {
+        "password" => entry.login_password
+        "username" => entry.login_username
+        "note" => entry.note
+        _ => None
+      }
+      let value = decrypt_cipher_field(vault_keys, entry, field_enc)
+      return match value {
+        Some(v) => v
+        None => "ERROR field not found: \{field}"
+      }
+    }
+  }
+  "ERROR item not found: \{name}"
+}
+
+///|
+/// GET: full item info (multi-line).
+fn control_get_item(rt : AgentRuntime, name : String) -> String {
+  if rt.daemon.locked {
+    return "ERROR locked"
+  }
+  let sync = match rt.sync {
+    Some(s) => s
+    None => return "ERROR no sync data"
+  }
+  let vault_keys = match rt.daemon.vault_keys {
+    Some(vk) => vk
+    None => return "ERROR no vault keys"
+  }
+
+  for entry in sync.cipher_entries {
+    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
+    let display_name = match plain_name {
+      Some(p) => p
+      None => entry.name
+    }
+    if display_name == name || entry.name == name {
+      let mut out : String = ""
+      out = out + "id: \{entry.id}\n"
+      out = out + "name: \{display_name}\n"
+      out = out + "type: \{entry.cipher_type}\n"
+      if entry.cipher_type == 1 {
+        let u = decrypt_cipher_field(vault_keys, entry, entry.login_username)
+        let u_str : String = match u {
+          Some(v) => v
+          None => "-"
+        }
+        out = out + "username: \{u_str}\n"
+        let p = decrypt_cipher_field(vault_keys, entry, entry.login_password)
+        let p_str : String = match p {
+          Some(v) => v
+          None => "-"
+        }
+        out = out + "password: \{p_str}\n"
+      }
+      if entry.cipher_type == 5 {
+        let pk = decrypt_cipher_field(vault_keys, entry, entry.ssh_public_key)
+        let pk_str : String = match pk {
+          Some(v) => v
+          None => "-"
+        }
+        out = out + "pubkey: \{pk_str}\n"
+      }
+      let n = decrypt_cipher_field(vault_keys, entry, entry.note)
+      if n is Some(note_text) {
+        out = out + "note: \{note_text}\n"
+      }
+      return out
+    }
+  }
+  "ERROR item not found: \{name}"
+}
+
+///|
+/// Decrypt a cipher field using the vault keys.
+fn decrypt_cipher_field(
+  vault_keys : @vault.VaultKeys,
+  entry : @api.SyncCipherEntry,
+  field : String?,
+) -> String? {
+  let enc = match field {
+    Some(f) => f
+    None => return None
+  }
+  let keyset = @vault.keys_for_cipher(
+    vault_keys,
+    entry.organization_id,
+    entry.key,
+  ) catch {
+    _ => return None
+  }
+  let cs = @encstring.EncString::parse(enc) catch { _ => return None }
+  let plain = cs.decrypt_symmetric(keyset.enc_key, keyset.mac_key) catch {
+    _ => return None
+  }
+  Some(@utf8.decode(plain)) catch {
+    _ => None
+  }
+}
+
+///|
+/// Split a line into the first word and the rest.
+fn split_first_word(line : String) -> (String, String) {
+  let b = @utf8.encode(line)
+  let mut i = 0
+  while i < b.length() && b[i] != b' ' {
+    i = i + 1
+  }
+  let word : String = @utf8.decode(b[0:i]) catch { _ => line }
+  let rest : String = if i < b.length() {
+    // skip the space
+    @utf8.decode(b[i + 1:]) catch {
+      _ => ""
+    }
+  } else {
+    ""
+  }
+  (word, rest)
+}

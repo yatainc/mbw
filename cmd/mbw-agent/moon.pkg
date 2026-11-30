@@ -1,19 +1,23 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
+  "moonbitlang/core/json",
   "moonbitlang/core/async",
-  "moonbitlang/core/async/types",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/raw_fd",
+  "moonbitlang/core/async/types",
   "mbw/mbw/src/ssh/agent",
+  "mbw/mbw/src/runtime/config",
+  "mbw/mbw/src/runtime/daemon",
   "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/keys",
   "mbw/mbw/src/ssh/msg",
   "mbw/mbw/src/ssh/uds",
 }
 
+pkgtype(kind: "executable")
+
 options(
-  is_main: true,
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",

@@ -1,8 +1,8 @@
 ///| M9: Agent dispatcher unit tests (previously 0 tests).
 
-///| A real ed25519 private key for testing (generated 2026-11-29).
-const TEST_ED25519_KEY : String =
-  "-----BEGIN OPENSSH PRIVATE KEY-----\n" +
+///|
+/// A real ed25519 private key for testing (generated 2026-11-29).
+const TEST_ED25519_KEY : String = "-----BEGIN OPENSSH PRIVATE KEY-----\n" +
   "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n" +
   "QyNTUxOQAAACDD54T5wyQYmCeFuV26As/ZQw4kGLNiPE8c+1CF2ALPfgAAAJAF/WxJBf1s\n" +
   "SQAAAAtzc2gtZWQyNTUxOQAAACDD54T5wyQYmCeFuV26As/ZQw4kGLNiPE8c+1CF2ALPfg\n" +
@@ -10,16 +10,16 @@ const TEST_ED25519_KEY : String =
   "DiQYs2I8Txz7UIXYAs9+AAAACmFnZW50LXRlc3QBAgM=\n" +
   "-----END OPENSSH PRIVATE KEY-----\n"
 
+///|
 fn test_store() -> AgentKeyStore {
   let store = AgentKeyStore::new()
-  try {
-    store.add_openssh(TEST_ED25519_KEY, "test-key")
-  } catch {
+  store.add_openssh(TEST_ED25519_KEY, "test-key") catch {
     _ => ()
   }
   store
 }
 
+///|
 test "handle_request: REQUEST_IDENTITIES returns the key" {
   let store = test_store()
   let resp = handle_request(store, b"\x0b")
@@ -32,18 +32,21 @@ test "handle_request: REQUEST_IDENTITIES returns the key" {
   }
 }
 
+///|
 test "handle_request: unknown type returns FAILURE" {
   let store = test_store()
   let resp = handle_request(store, b"\x1d")
   assert_eq(resp is Failure, true)
 }
 
+///|
 test "handle_request: empty body returns FAILURE" {
   let store = test_store()
   let resp = handle_request(store, b"")
   assert_eq(resp is Failure, true)
 }
 
+///|
 test "handle_request: SignRequest with unknown key returns FAILURE" {
   let store = test_store()
   let w = @wire.WireBuf::new()
@@ -55,6 +58,7 @@ test "handle_request: SignRequest with unknown key returns FAILURE" {
   assert_eq(resp is Failure, true)
 }
 
+///|
 test "handle_request: SignRequest with valid key returns signature" {
   let store = test_store()
   // Get the key blob
@@ -72,8 +76,7 @@ test "handle_request: SignRequest with valid key returns signature" {
   }
 }
 
-
-
+///|
 test "handle_request_with_policy: auto-approve sign with audit" {
   @policy.reset_request_counter()
   let store = test_store()
@@ -106,6 +109,7 @@ test "handle_request_with_policy: auto-approve sign with audit" {
   }
 }
 
+///|
 test "handle_request_with_policy: deny without matching policy" {
   @policy.reset_request_counter()
   let store = test_store()

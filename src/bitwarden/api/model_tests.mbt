@@ -1,27 +1,32 @@
 ///| API model tests with handcrafted JSON fixtures (rbw-shaped, both
-///| PascalCase and camelCase forms).
 
+///|
+/// PascalCase and camelCase forms).
 fn parse_ok(s : String) -> Json {
-  try @json.parse(s) catch { _ => abort("bad fixture json") }
+  @json.parse(s) catch {
+    _ => abort("bad fixture json")
+  }
 }
 
+///|
 test "prelogin: PascalCase and camelCase, argon2id" {
   let a = parse_prelogin(
-    parse_ok("{\"Kdf\":1,\"KdfIterations\":3,\"KdfMemory\":64,\"KdfParallelism\":4}"),
+    parse_ok(
+      "{\"Kdf\":1,\"KdfIterations\":3,\"KdfMemory\":64,\"KdfParallelism\":4}",
+    ),
   )
   assert_eq(a.kdf, 1)
   assert_eq(a.kdf_iterations, 3)
   assert_eq(a.kdf_memory is Some(64), true)
   assert_eq(a.kdf_parallelism is Some(4), true)
-  let b = parse_prelogin(
-    parse_ok("{\"kdf\":0,\"kdfIterations\":600000}"),
-  )
+  let b = parse_prelogin(parse_ok("{\"kdf\":0,\"kdfIterations\":600000}"))
   assert_eq(b.kdf, 0)
   assert_eq(b.kdf_iterations, 600000)
   assert_eq(b.kdf_memory is None, true)
   assert_eq(b.kdf_parallelism is None, true)
 }
 
+///|
 test "prelogin: unknown kdf rejected" {
   let outcome : String = try {
     let _ = parse_prelogin(parse_ok("{\"Kdf\":9,\"KdfIterations\":1}"))
@@ -33,6 +38,7 @@ test "prelogin: unknown kdf rejected" {
   assert_eq(outcome, "unsupported")
 }
 
+///|
 test "token response" {
   let t = parse_token(
     parse_ok(
@@ -44,6 +50,7 @@ test "token response" {
   assert_eq(t.key, "2.aa|bb|cc")
 }
 
+///|
 test "sync: profile + one ssh key entry, mixed case" {
   let fixture : String = "{" +
     "\"profile\":{" +
@@ -85,6 +92,7 @@ test "sync: profile + one ssh key entry, mixed case" {
   assert_eq(e.fingerprint is Some("2.fp1|fp2|fp3"), true)
 }
 
+///|
 test "sync: missing profile key is an error" {
   let outcome : String = try {
     let _ = parse_sync(parse_ok("{\"profile\": {}, \"Ciphers\": []}"))
@@ -96,6 +104,7 @@ test "sync: missing profile key is an error" {
   assert_eq(outcome, "missing:Profile.Key")
 }
 
+///|
 test "sync: org cipher entry carries organizationId" {
   let fixture : String = "{" +
     "\"Profile\":{\"Key\":\"k\",\"PrivateKey\":\"p\",\"Organizations\":[]}," +

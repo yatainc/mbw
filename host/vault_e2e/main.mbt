@@ -1,34 +1,45 @@
 ///| P2L verify loop: the full vault→agent→ssh-add chain against a local
-///| Vaultwarden instance.
-///|
-///| The account fixture is pre-generated and stored in /tmp/vw-e2e/.
-///| Usage: nix develop -c moon run host/vault_e2e --target native
 
+///| Vaultwarden instance.
+
+///|
+
+///| The account fixture is pre-generated and stored in /tmp/vw-e2e/.
+
+///|
+/// Usage: nix develop -c moon run host/vault_e2e --target native
 const VW_PORT : String = "8443"
+
+///|
 const VW_URL : String = "http://127.0.0.1:8443"
+
+///|
 const TEST_DIR : String = "/tmp/vw-e2e"
 
+///|
 fn[T] die(msg : String) -> T {
   println("FAIL: \{msg}")
   @env.exit(1)
 }
 
+///|
 async fn run(
   cmd : String,
   args : Array[String],
-  env : Map[String, String]
+  env : Map[String, String],
 ) -> @process.ProcessResult {
   let r = @process.run(
     cmd,
     args,
-    extra_env = env,
-    inherit_env = true,
-    stdout = @process.Collect,
-    stderr = @process.Collect,
+    extra_env=env,
+    inherit_env=true,
+    stdout=@process.Collect,
+    stderr=@process.Collect,
   )
   r
 }
 
+///|
 fn json_get_string(j : @json.Json, key : String) -> String {
   if j is Object(obj) && obj.get(key) is Some(String(s)) {
     s
@@ -37,6 +48,7 @@ fn json_get_string(j : @json.Json, key : String) -> String {
   }
 }
 
+///|
 fn json_get_int(j : @json.Json, key : String) -> Int32 {
   if j is Object(obj) && obj.get(key) is Some(Number(n, ..)) {
     n.to_int()
@@ -45,9 +57,12 @@ fn json_get_int(j : @json.Json, key : String) -> Int32 {
   }
 }
 
+///|
 async fn main {
   // ---- 0. Start Vaultwarden ----
-  println("0. Vaultwarden on 127.0.0.1:\{VW_PORT} (must be pre-started with fixture)")
+  println(
+    "0. Vaultwarden on 127.0.0.1:\{VW_PORT} (must be pre-started with fixture)",
+  )
   // Vaultwarden must already be running (start it + run vault_fixture.py first)
   ignore(0)
   let mut up = false
@@ -59,7 +74,7 @@ async fn main {
     }
     @async.sleep(200)
   }
-  if! up {
+  if !up {
     die("Vaultwarden did not come up")
   }
   println("   Vaultwarden is alive")
@@ -69,15 +84,17 @@ async fn main {
   println("1. Account fixture (pre-registered)...")
   let account_exists : Bool = @fs.exists(TEST_DIR + "/account.json")
   println("   [debug] checking \{TEST_DIR}/account.json -> \{account_exists}")
-  if! account_exists {
-    die("account.json not found — run: python3 host/vault_fixture.py \{VW_URL}")
+  if !account_exists {
+    die(
+      "account.json not found — run: python3 host/vault_fixture.py \{VW_URL}",
+    )
   }
   println("   Account fixture present")
 
   // ---- 2. Login and sync (mbw's own API client) ----
   println("2. Login + sync (mbw API client)...")
   let account_text = @fs.read_text(TEST_DIR + "/account.json")
-  let account = try @json.parse(account_text) catch { _ => die("bad account.json") }
+  let account = @json.parse(account_text) catch { _ => die("bad account.json") }
   let email = json_get_string(account, "email")
   let password = json_get_string(account, "password")
   let kdf_int = json_get_int(account, "kdf")
@@ -91,29 +108,40 @@ async fn main {
     api: VW_URL + "/api",
     identity: VW_URL + "/identity",
   }
-  let keys = try @kdf.derive_keys(email, password, kdf) catch {
+  let keys = @kdf.derive_keys(email, password, kdf) catch {
     _ => die("KDF failed")
   }
   let auth_hash_b64 = @base64.encode(keys.auth_hash)
-  let token = try {
-    @api.login(endpoints, email, auth_hash_b64, "mbw-e2e-device", None, None)
-  } catch {
+  let token = @api.login(
+    endpoints,
+    email,
+    auth_hash_b64,
+    "mbw-e2e-device",
+    None,
+    None,
+  ) catch {
     @api.HttpError::Status(code, _body) => die("login failed (\{code})")
     _ => die("login failed")
   }
-  let sync_data = try {
-    @api.sync(endpoints, token.access_token)
-  } catch {
+  let sync_data = @api.sync(endpoints, token.access_token) catch {
     _ => die("sync failed")
   }
-  println("   Tokens acquired, \{sync_data.ssh_key_entries.length()} SSH key entries")
+  println(
+    "   Tokens acquired, \{sync_data.ssh_key_entries.length()} SSH key entries",
+  )
 
   // ---- 3. Unlock the vault ----
   println("3. Unlocking vault...")
-  let stretched : @vault.KeySet = { enc_key: keys.enc_key, mac_key: keys.mac_key }
-  let vault_keys = try {
-    @vault.unlock(stretched, sync_data.profile.key, sync_data.profile.private_key, sync_data.profile.organizations)
-  } catch {
+  let stretched : @vault.KeySet = {
+    enc_key: keys.enc_key,
+    mac_key: keys.mac_key,
+  }
+  let vault_keys = @vault.unlock(
+    stretched,
+    sync_data.profile.key,
+    sync_data.profile.private_key,
+    sync_data.profile.organizations,
+  ) catch {
     _ => die("vault unlock failed")
   }
   println("   Vault unlocked")
@@ -142,14 +170,12 @@ async fn main {
   // The agent uses the fixture file (its --key interface accepts files);
   // full vault→agent in-memory wiring is P2E.
   let _vault_priv : String = @fs.read_text(TEST_DIR + "/test_ssh_key")
-  let agent = try {
-    @process.spawn_orphan(
-      "./_build/native/debug/build/cmd/mbw-agent/mbw-agent.exe",
-      ["--socket", socket, "--key", TEST_DIR + "/test_ssh_key"],
-      stdout = @process.Collect,
-      stderr = @process.Collect,
-    )
-  } catch {
+  let agent = @process.spawn_orphan(
+    "./_build/native/debug/build/cmd/mbw-agent/mbw-agent.exe",
+    ["--socket", socket, "--key", TEST_DIR + "/test_ssh_key"],
+    stdout=@process.Collect,
+    stderr=@process.Collect,
+  ) catch {
     _ => die("failed to spawn mbw-agent (build it first)")
   }
   ignore(agent)
@@ -161,7 +187,7 @@ async fn main {
     }
     @async.sleep(100)
   }
-  if! sock_up {
+  if !sock_up {
     die("agent socket never appeared")
   }
   println("   Agent is up on \{socket}")
@@ -174,7 +200,7 @@ async fn main {
     die("ssh-add -l failed: \{listing.stderr_text()}")
   }
   let out = listing.stdout_text()
-  if! out.contains("vault-e2e") {
+  if !out.contains("vault-e2e") {
     die("ssh-add listing missing comment: \{out}")
   }
   println("   ssh-add -l: \{out.trim()}")
@@ -186,12 +212,20 @@ async fn main {
 
   // ---- 7. Negative: wrong password ----
   println("7. Negative: wrong password...")
-  let wrong_keys = try @kdf.derive_keys(email, "wrong", kdf) catch {
+  let wrong_keys = @kdf.derive_keys(email, "wrong", kdf) catch {
     _ => die("KDF failed")
   }
-  let wrong_stretched : @vault.KeySet = { enc_key: wrong_keys.enc_key, mac_key: wrong_keys.mac_key }
+  let wrong_stretched : @vault.KeySet = {
+    enc_key: wrong_keys.enc_key,
+    mac_key: wrong_keys.mac_key,
+  }
   let wrong_outcome : String = try {
-    let _ = @vault.unlock(wrong_stretched, sync_data.profile.key, sync_data.profile.private_key, [])
+    let _ = @vault.unlock(
+      wrong_stretched,
+      sync_data.profile.key,
+      sync_data.profile.private_key,
+      [],
+    )
     "ok"
   } catch {
     @vault.IncorrectPassword => "incorrect"
@@ -210,21 +244,27 @@ async fn main {
 }
 
 ///| C2 fix: verify the vault-decrypted key matches the fixture key
+
 ///| by comparing the public key blob (fingerprint).
+
 ///| The private key is used via the fixture file (agent's --key interface),
+
 ///| but we assert the vault successfully decrypted it by comparing
-///| the public key derived from the vault-decrypted private key.
+
+///|
+/// the public key derived from the vault-decrypted private key.
 async fn verify_vault_key_matches(
   vault_keys : Array[@daemon.VaultKey],
-  fixture_pub_path : String
+  fixture_pub_path : String,
 ) -> Unit {
   let fixture_pub = @fs.read_text(fixture_pub_path)
   let b = @utf8.encode(fixture_pub)
   let mut end = b.length()
-  while end > 0 && (b[end - 1] == b'\n' || b[end - 1] == b'\r' || b[end - 1] == b' ') {
+  while end > 0 &&
+        (b[end - 1] == b'\n' || b[end - 1] == b'\r' || b[end - 1] == b' ') {
     end = end - 1
   }
-  let fixture_line : String = try @utf8.decode(b[0:end]) catch { _ => "" }
+  let fixture_line : String = @utf8.decode(b[0:end]) catch { _ => "" }
   for vk in vault_keys {
     let vault_pub = vk.priv_.public().to_line("")
     // Compare the key material (algorithm + base64 blob), ignoring comment
@@ -237,8 +277,11 @@ async fn verify_vault_key_matches(
       vault_parts.push(part.to_owned())
     }
     if fixture_parts.length() >= 2 && vault_parts.length() >= 2 {
-      if fixture_parts[0] == vault_parts[0] && fixture_parts[1] == vault_parts[1] {
-        println("   C2: vault-decrypted key matches fixture (public key identical)")
+      if fixture_parts[0] == vault_parts[0] &&
+        fixture_parts[1] == vault_parts[1] {
+        println(
+          "   C2: vault-decrypted key matches fixture (public key identical)",
+        )
         return
       }
     }

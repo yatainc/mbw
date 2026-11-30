@@ -1,5 +1,5 @@
-///| Policy + audit tests (pure logic).
-
+///|
+/// Policy + audit tests (pure logic).
 test "policy: exact match auto-approves" {
   reset_request_counter()
   let p = Policy::new()
@@ -15,6 +15,7 @@ test "policy: exact match auto-approves" {
   }
 }
 
+///|
 test "policy: wildcard rules" {
   reset_request_counter()
   let p = Policy::new()
@@ -35,6 +36,7 @@ test "policy: wildcard rules" {
   }
 }
 
+///|
 test "policy: no rules means everything requires approval" {
   reset_request_counter()
   let p = Policy::new()
@@ -48,6 +50,7 @@ test "policy: no rules means everything requires approval" {
   }
 }
 
+///|
 test "audit: events are sequential and formatted" {
   let log = AuditLog::new()
   let e1 = log.record("SHA256:abc", "sign", "auto", "ok")
@@ -67,6 +70,7 @@ test "audit: events are sequential and formatted" {
   assert_eq(line.contains("\t"), true)
 }
 
+///|
 test "audit: unlock and lock events" {
   let log = AuditLog::new()
   let e = log.record("-", "unlock", "system", "ok")

@@ -1,11 +1,16 @@
 ///| SSH wire helpers (RFC 4251 §5) for the ssh-agent protocol
+
 ///| (draft-miller-ssh-agent). All integers are big-endian u32; strings, key
+
 ///| blobs and signatures are length-prefixed byte sequences; mpints are
+
 ///| minimal-magnitude with a leading 0x00 when the high bit is set.
 
 ///| Read a big-endian u32 at `offset`. Returns `(value, false)` when the
-///| four bytes are not available.
-pub fn read_u32(data : FixedArray[Byte], offset : Int) -> (UInt, Bool) {
+
+///|
+/// four bytes are not available.
+pub fn read_u32(data : FixedArray[Byte], offset : Int32) -> (UInt32, Bool) {
   if offset < 0 || offset + 4 > data.length() {
     return (0U, false)
   }
@@ -17,18 +22,22 @@ pub fn read_u32(data : FixedArray[Byte], offset : Int) -> (UInt, Bool) {
 }
 
 ///| Read a length-prefixed SSH string starting at `offset`.
+
 ///| Returns `(bytes, next_offset)` — the offset just past the string — or
+
 ///| `None` when the length prefix is truncated or the declared length runs
-///| past the end of the buffer (never returns a partial string).
+
+///|
+/// past the end of the buffer (never returns a partial string).
 pub fn read_string(
   data : FixedArray[Byte],
-  offset : Int
-) -> (FixedArray[Byte], Int)? {
+  offset : Int32,
+) -> (FixedArray[Byte], Int32)? {
   if offset < 0 {
     return None
   }
   let (len, ok) = read_u32(data, offset)
-  if! ok {
+  if !ok {
     return None
   }
   let len_int = len.reinterpret_as_int()
@@ -47,30 +56,35 @@ pub fn read_string(
   Some((out, body_start + len_int))
 }
 
+///|
 pub suberror WireError {
-  ///| A length prefix runs past the end of the buffer, or a fixed-size read
+  /// A length prefix runs past the end of the buffer, or a fixed-size read
   ///| is truncated.
   Truncated
 }
 
-///| Sequential reader over an SSH wire blob.
+///|
+/// Sequential reader over an SSH wire blob.
 pub struct Reader {
   data : Bytes
-  mut pos : Int
+  mut pos : Int32
 }
 
-///| Start reading a wire blob from the beginning.
-pub fn Reader::of(data : Bytes, pos? : Int) -> Reader {
-  { data, pos: pos.unwrap_or(0) }
+///|
+/// Start reading a wire blob from the beginning.
+pub fn Reader::of(data : Bytes, pos? : Int32) -> Reader {
+  { data, pos: pos.unwrap_or(0), }
 }
 
-///| Bytes not yet consumed.
-pub fn Reader::remaining(self : Reader) -> Int {
+///|
+/// Bytes not yet consumed.
+pub fn Reader::remaining(self : Reader) -> Int32 {
   self.data.length() - self.pos
 }
 
-///| Read a big-endian u32.
-pub fn Reader::read_u32(self : Reader) -> UInt raise WireError {
+///|
+/// Read a big-endian u32.
+pub fn Reader::read_u32(self : Reader) -> UInt32 raise WireError {
   if self.remaining() < 4 {
     raise Truncated
   }
@@ -82,9 +96,10 @@ pub fn Reader::read_u32(self : Reader) -> UInt raise WireError {
   v
 }
 
-///| Read a length-prefixed string.
+///|
+/// Read a length-prefixed string.
 pub fn Reader::read_string(self : Reader) -> Bytes raise WireError {
-  let len = (self.read_u32()).reinterpret_as_int()
+  let len = self.read_u32().reinterpret_as_int()
   if len < 0 || self.remaining() < len {
     raise Truncated
   }
@@ -96,7 +111,8 @@ pub fn Reader::read_string(self : Reader) -> Bytes raise WireError {
   Bytes::from_array(out)
 }
 
-///| Read a boolean byte (any nonzero is true).
+///|
+/// Read a boolean byte (any nonzero is true).
 pub fn Reader::read_bool(self : Reader) -> Bool raise WireError {
   if self.remaining() < 1 {
     raise Truncated
@@ -107,11 +123,14 @@ pub fn Reader::read_bool(self : Reader) -> Bool raise WireError {
 }
 
 ///| Read an mpint and normalize to minimal magnitude (leading 0x00 guard
+
 ///| bytes stripped; zero becomes empty). SSH key material here is always
-///| non-negative.
+
+///|
+/// non-negative.
 pub fn Reader::read_mpint(self : Reader) -> Bytes raise WireError {
   let raw = self.read_string()
-  let mut start : Int = 0
+  let mut start : Int32 = 0
   while start < raw.length() && raw[start] == b'\x00' {
     start = start + 1
   }
@@ -125,35 +144,42 @@ pub fn Reader::read_mpint(self : Reader) -> Bytes raise WireError {
   Bytes::from_array(out)
 }
 
-///| Growable encoder for SSH wire data.
+///|
+/// Growable encoder for SSH wire data.
 pub struct WireBuf {
   data : Array[Byte]
 }
 
+///|
 pub fn WireBuf::new() -> WireBuf {
-  { data: [] }
+  { data: [], }
 }
 
-///| Bytes encoded so far.
+///|
+/// Bytes encoded so far.
 pub fn WireBuf::bytes(self : WireBuf) -> Bytes {
   Bytes::from_array(self.data)
 }
 
-pub fn WireBuf::length(self : WireBuf) -> Int {
+///|
+pub fn WireBuf::length(self : WireBuf) -> Int32 {
   self.data.length()
 }
 
-pub fn WireBuf::write_u32(self : WireBuf, v : UInt) -> Unit {
+///|
+pub fn WireBuf::write_u32(self : WireBuf, v : UInt32) -> Unit {
   self.data.push(((v >> 24) & 0xFFU).to_byte())
   self.data.push(((v >> 16) & 0xFFU).to_byte())
   self.data.push(((v >> 8) & 0xFFU).to_byte())
   self.data.push((v & 0xFFU).to_byte())
 }
 
+///|
 pub fn WireBuf::write_byte(self : WireBuf, b : Byte) -> Unit {
   self.data.push(b)
 }
 
+///|
 pub fn WireBuf::write_string(self : WireBuf, s : Bytes) -> Unit {
   self.write_u32(s.length().reinterpret_as_uint())
   for i = 0; i < s.length(); i = i + 1 {
@@ -161,15 +187,19 @@ pub fn WireBuf::write_string(self : WireBuf, s : Bytes) -> Unit {
   }
 }
 
+///|
 pub fn WireBuf::write_bool(self : WireBuf, v : Bool) -> Unit {
   self.data.push(if v { b'\x01' } else { b'\x00' })
 }
 
 ///| Write an mpint in minimal-magnitude form (RFC 4251 §5): leading zero
+
 ///| bytes are stripped, a 0x00 is prepended when the high bit of the first
-///| remaining byte is set, zero encodes as an empty string.
+
+///|
+/// remaining byte is set, zero encodes as an empty string.
 pub fn WireBuf::write_mpint(self : WireBuf, magnitude : Bytes) -> Unit {
-  let mut start : Int = 0
+  let mut start : Int32 = 0
   while start < magnitude.length() && magnitude[start] == b'\x00' {
     start = start + 1
   }
@@ -192,6 +222,7 @@ pub fn WireBuf::write_mpint(self : WireBuf, magnitude : Bytes) -> Unit {
   }
 }
 
+///|
 test "read_u32: big-endian, in-bounds" {
   let data : FixedArray[Byte] = FixedArray::make(8, b'\x00')
   data[0] = b'\x01'
@@ -203,6 +234,7 @@ test "read_u32: big-endian, in-bounds" {
   assert_eq(v, 0x01020304U)
 }
 
+///|
 test "read_u32: out of bounds is rejected, never wrapped" {
   let data : FixedArray[Byte] = FixedArray::make(4, b'\xFF')
   let (v, ok) = read_u32(data, 4)
@@ -213,12 +245,14 @@ test "read_u32: out of bounds is rejected, never wrapped" {
   assert_eq(v2, 0U)
 }
 
+///|
 test "read_string: truncated body is rejected" {
   let data : FixedArray[Byte] = FixedArray::make(4, b'\x00')
   data[3] = b'\x20' // claims 32 bytes, none present
   assert_eq(read_string(data, 0) is None, true)
 }
 
+///|
 test "WireBuf + Reader: string roundtrip" {
   let w = WireBuf::new()
   w.write_string(b"ssh-ed25519")
@@ -231,6 +265,7 @@ test "WireBuf + Reader: string roundtrip" {
   assert_eq(r.remaining(), 0)
 }
 
+///|
 test "WireBuf mpint: RFC 4251 §5 examples" {
   fn mpint_hex(m : Bytes) -> String {
     let w = WireBuf::new()
@@ -259,7 +294,10 @@ test "WireBuf mpint: RFC 4251 §5 examples" {
   assert_eq(r.read_mpint(), unhex("80"))
 }
 
-///| Test helper: hex -> Bytes.
+///|
+/// Test helper: hex -> Bytes.
 fn unhex(s : String) -> Bytes {
-  try @hex.decode(s) catch { _ => abort("malformed fixture hex") }
+  @hex.decode(s) catch {
+    _ => abort("malformed fixture hex")
+  }
 }

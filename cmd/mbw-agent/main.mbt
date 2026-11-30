@@ -1,75 +1,164 @@
-///| mbw-agent — the ssh-agent daemon (P1.6 scope: keys from OpenSSH files;
-///| vault-backed keys arrive with the bitwarden/api layer).
+///| mbw-agent — the mbw daemon.
+
+///| Serves:
+
+///|   1. SSH agent protocol (SSH_AUTH_SOCK) — signing, key listing
+
+///|   2. Control protocol (line-based) — unlock, lock, status, secrets
+
 ///|
-///| Usage: mbw-agent --socket <path> [--key <openssh-private-key-file>]...
-///| The socket path is also printed on stdout so callers can parse it.
 
+///| Usage:
+
+///|   mbw-agent [--config <path>]
+
+///|     [--ssh-socket <path>] [--control-socket <path>]
+
+///|     [--key <openssh-file>]...   (dev: load keys without a vault)
+
+///|
+
+///| Starts locked. The CLI sends UNLOCK <password> over the control
+
+///| socket; the agent then does prelogin→KDF→login→sync→vault-unlock,
+
+///| loads SSH keys into memory, and serves signing requests.
+
+///|
+/// Lock timeout auto-locks. STOP exits.
 fn usage() -> Unit {
-  println("usage: mbw-agent --socket <path> [--key <file>]...")
+  println(
+    "usage: mbw-agent [--config <path>] [--ssh-socket <path>] [--control-socket <path>] [--key <file>]...",
+  )
 }
 
-fn be_u32(b : Bytes) -> Int {
+///|
+fn be_u32(b : Bytes) -> Int32 {
   ((b[0].to_uint() << 24) |
-    ((b[1].to_uint() << 16) & 0xFF0000U) |
-    ((b[2].to_uint() << 8) & 0xFF00U) |
-    (b[3].to_uint() & 0xFFU)).reinterpret_as_int()
+  ((b[1].to_uint() << 16) & 0xFF0000U) |
+  ((b[2].to_uint() << 8) & 0xFF00U) |
+  (b[3].to_uint() & 0xFFU)).reinterpret_as_int()
 }
 
-///| Read one request frame from the stream: u32 length + body.
-async fn read_frame(
-  stream : @raw_fd.RawFdStream
-) -> Bytes? {
-  let header = try stream.read_exactly(4) catch { _ => return None }
+///|
+/// Read one request frame from the stream: u32 length + body.
+async fn read_frame(stream : @raw_fd.RawFdStream) -> Bytes? {
+  let header = stream.read_exactly(4) catch { _ => return None }
   let len = be_u32(header)
   if len < 1 || len > 262144 {
     return None // protocol violation: drop the connection
   }
-  let body = try stream.read_exactly(len) catch { _ => return None }
+  let body = stream.read_exactly(len) catch { _ => return None }
   Some(body)
 }
 
-///| Serve one connection: read frames, dispatch, write responses, until
-///| EOF or protocol violation.
-async fn serve_connection(
-  store : @agent.AgentKeyStore,
+///|
+/// Read one line from the stream (for control protocol).
+async fn read_line(stream : @raw_fd.RawFdStream) -> String? {
+  let buf : Array[Byte] = []
+  let mut byte = stream.read_exactly(1) catch { _ => return None }
+  let mut count : Int32 = 0
+  while count < 65536 {
+    if byte[0] == b'\n' {
+      let b = Bytes::from_array(buf)
+      let s : String = @utf8.decode(b) catch { _ => return None }
+      return Some(s)
+    }
+    if byte[0] != b'\r' {
+      buf.push(byte[0])
+    }
+    byte = stream.read_exactly(1) catch { _ => return None }
+    count = count + 1
+  }
+  None
+}
+
+///|
+/// Serve one SSH agent connection.
+async fn serve_ssh_connection(
+  rt : @daemon.AgentRuntime,
   policy : @policy.Policy,
   audit_log : @policy.AuditLog,
-  fd : @types.Fd
+  fd : @types.Fd,
 ) -> Unit {
-  let stream = try {
-    @raw_fd.RawFdStream::RawFdStream(fd)
-  } catch {
-    _ => return
-  }
-  // N-2 fix: always close the stream on exit (prevents fd leak)
+  let stream = @raw_fd.RawFdStream::RawFdStream(fd) catch { _ => return }
   defer stream.close()
   while true {
-    let body = match (read_frame(stream)) {
+    let body = match read_frame(stream) {
       Some(b) => b
       None => return
     }
-    // H2/C-1 fix: use the policy-aware dispatcher (audit + policy check)
-    let response = @agent.handle_request_with_policy(store, policy, audit_log, body)
+    // Check lock state per request (N: lock takes effect on live connections)
+    if rt.daemon.locked {
+      let response = @msg.AgentResponse::Failure
+      let frame = @msg.encode_response(response)
+      stream.write(frame) catch {
+        _ => return
+      }
+      continue
+    }
+    let response = @agent.handle_request_with_policy(
+      rt.store,
+      policy,
+      audit_log,
+      body,
+    )
     let frame = @msg.encode_response(response)
-    try {
-      stream.write(frame)
-    } catch {
+    stream.write(frame) catch {
       _ => return
     }
   }
 }
 
+///|
+/// Serve one control connection: line-based commands.
+async fn serve_control_connection(
+  rt : @daemon.AgentRuntime,
+  fd : @types.Fd,
+) -> Unit {
+  let stream = @raw_fd.RawFdStream::RawFdStream(fd) catch { _ => return }
+  defer stream.close()
+  while rt.running {
+    let line = match read_line(stream) {
+      Some(s) => s
+      None => return
+    }
+    let response = @daemon.handle_agent_control(rt, line)
+    // Write response + blank line as terminator
+    let out = response + "\n\n"
+    stream.write(@utf8.encode(out)) catch {
+      _ => return
+    }
+  }
+}
+
+///|
+/// Parse command-line arguments.
 fn parse_args(
-  args : Array[String]
-) -> (String?, Array[String]) {
-  let mut socket : String? = None
+  args : Array[String],
+) -> (String?, String?, String?, Array[String]) {
+  let mut config : String? = None
+  let mut ssh_socket : String? = None
+  let mut control_socket : String? = None
   let keys : Array[String] = []
   let mut i = 0
   while i < args.length() {
     let arg = args[i]
-    if arg == "--socket" {
+    if arg == "--config" {
       if i + 1 < args.length() {
-        socket = Some(args[i + 1])
+        config = Some(args[i + 1])
+        i = i + 2
+        continue
+      }
+    } else if arg == "--ssh-socket" {
+      if i + 1 < args.length() {
+        ssh_socket = Some(args[i + 1])
+        i = i + 2
+        continue
+      }
+    } else if arg == "--control-socket" {
+      if i + 1 < args.length() {
+        control_socket = Some(args[i + 1])
         i = i + 2
         continue
       }
@@ -82,89 +171,221 @@ fn parse_args(
     }
     i = i + 1
   }
-  (socket, keys)
+  (config, ssh_socket, control_socket, keys)
 }
 
-async fn main {
-  let args = @env.args()
-  let (socket, key_files) = parse_args(args)
-  let socket_path = match socket {
+///|
+/// Load config from the given path or the default.
+async fn load_config_or_default(path : String?) -> @config.Config? {
+  let config_path = match path {
     Some(p) => p
     None => {
+      let home = match @env.get_env_var("HOME") {
+        Some(h) => h
+        None => "."
+      }
+      home + "/.config/mbw/config.json"
+    }
+  }
+  let content = @fs.read_text(config_path) catch {
+    _ => {
+      println("error: cannot read config \{config_path}")
+      return None
+    }
+  }
+  let j = @json.parse(content) catch {
+    _ => {
+      println("error: invalid JSON in \{config_path}")
+      return None
+    }
+  }
+  Some(@config.parse_config(j)) catch {
+    BadConfig(msg) => {
+      println("error: \{msg}")
+      None
+    }
+    _ => {
+      println("error: config parse failed")
+      None
+    }
+  }
+}
+
+///|
+/// Load dev-mode keys (OpenSSH files) into the agent store.
+async fn load_dev_keys(
+  rt : @daemon.AgentRuntime,
+  key_files : Array[String],
+) -> Bool {
+  for file in key_files {
+    let text = @fs.read_text(file) catch {
+      _ => {
+        println("error: cannot read key file \{file}")
+        return false
+      }
+    }
+    rt.store.add_openssh(text, file) catch {
+      _ => {
+        println("error: bad key \{file}")
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Main entry point.
+async fn main {
+  let all_args = @env.args()
+  let args : Array[String] = []
+  for i = 1; i < all_args.length(); i = i + 1 {
+    args.push(all_args[i])
+  }
+  if args.length() < 1 || args[0] == "--help" || args[0] == "-h" {
+    if args.length() < 1 {
+      // No args: run with defaults (daemon mode)
+    } else {
       usage()
       return
     }
-  }
-  if key_files.length() == 0 {
+  } else if args[0] == "--help" || args[0] == "-h" {
     usage()
     return
   }
-  let store = @agent.AgentKeyStore::new()
-  for file in key_files {
-    let text = @fs.read_text(file)
-    // comment: the file's basename-ish label; keep it simple — the whole
-    // path is too noisy, so use the file name.
-    // comment = basename of the key file
-    let b = @utf8.encode(file)
-    let mut slash : Int = -1
-    for i = 0; i < b.length(); i = i + 1 {
-      if b[i] == b'/' {
-        slash = i
-      }
-    }
-    let comment : String = if slash >= 0 {
-      try @utf8.decode(b[slash + 1:]) catch { _ => "key" }
-    } else {
-      file
-    }
-    try {
-      // prefer the key's own embedded comment; fall back to the filename
-      let effective : String = try {
-        let (_, embedded) = @keys.parse_openssh_private_with_comment(text)
-        embedded
-      } catch {
-        _ => ""
-      }
-      let use_comment : String = if effective.length() > 0 {
-        effective
-      } else {
-        comment
-      }
-      store.add_openssh(text, use_comment)
-    } catch {
-      e => {
-        let what : String = match e {
-          @agent.BadKey(m) => "bad key \{file}: \{m}"
-          _ => "failed to load \{file}"
-        }
-        println("\{what}")
-        return
-      }
-    }
+
+  let (config_arg, ssh_socket_arg, control_socket_arg, key_files) = parse_args(
+    args,
+  )
+
+  // Load config
+  let cfg = match load_config_or_default(config_arg) {
+    Some(c) => c
+    None => return
   }
-  @uds.uds_remove(socket_path)
-  let server : @uds.UdsServer = try {
-    @uds.UdsServer::listen(socket_path)
-  } catch {
-    e => {
-      let what : String = match e {
-        @uds.OsError(n) => "listen failed (errno \{n})"
-        @uds.BadPath => "bad socket path"
-      }
-      println(what)
+
+  // Determine socket paths
+  let home = match @env.get_env_var("HOME") {
+    Some(h) => h
+    None => "."
+  }
+  let ssh_socket = match ssh_socket_arg {
+    Some(p) => p
+    None => home + "/.config/mbw/agent.sock"
+  }
+  let control_socket = match control_socket_arg {
+    Some(p) => p
+    None => home + "/.config/mbw/control.sock"
+  }
+
+  // Create the runtime
+  let rt = @daemon.AgentRuntime::new(cfg)
+
+  // Dev mode: load keys from files (skip vault)
+  if key_files.length() > 0 {
+    if !load_dev_keys(rt, key_files) {
+      return
+    }
+    // Dev mode: treat as unlocked (no vault, but keys loaded)
+    rt.daemon.locked = false
+    println(
+      "mbw-agent: \{rt.store.entries.length()} dev key(s) on \{ssh_socket}",
+    )
+  } else {
+    println("mbw-agent: locked (vault keys not loaded)")
+  }
+  println("ssh socket: \{ssh_socket}")
+  println("control: \{control_socket}")
+
+  // Listen on SSH socket
+  @uds.uds_remove(ssh_socket)
+  let ssh_server : @uds.UdsServer = @uds.UdsServer::listen(ssh_socket) catch {
+    @uds.OsError(n) => {
+      println("error: ssh socket listen failed (errno \{n})")
+      return
+    }
+    @uds.BadPath => {
+      println("error: bad ssh socket path")
       return
     }
   }
-  println("mbw-agent: \{store.entries.length()} key(s) on \{socket_path}")
 
-  // C-1 fix: wire policy and audit into the signing path
+  // Listen on control socket
+  @uds.uds_remove(control_socket)
+  let control_server : @uds.UdsServer = @uds.UdsServer::listen(control_socket) catch {
+    @uds.OsError(n) => {
+      println("error: control socket listen failed (errno \{n})")
+      ssh_server.close()
+      return
+    }
+    @uds.BadPath => {
+      println("error: bad control socket path")
+      ssh_server.close()
+      return
+    }
+  }
+
+  // Policy for SSH signing
   let policy = @policy.Policy::new()
   policy.allow("*", "list")
   policy.allow("*", "sign")
   let audit_log = @policy.AuditLog::new()
-  try {
-    server.serve(20, fd => serve_connection(store, policy, audit_log, fd))
+
+  // Main loop: serve both sockets + timeout checker
+  let interval : Int32 = cfg.accept_interval_ms
+
+  // Shared flag for the loop
+
+  // Task group: two serve loops run concurrently
+  let result : Bool = try {
+    @async.with_task_group() <| group => {
+      // Task 1: SSH agent socket
+      group.spawn_bg(no_wait=true, allow_failure=true) <| () => {
+        while rt.running {
+          match ssh_server.try_accept() {
+            Some(conn) =>
+              group.spawn_bg(no_wait=true, allow_failure=true) <| () => {
+                serve_ssh_connection(rt, policy, audit_log, conn)
+              }
+            None => @async.sleep(interval)
+          }
+        }
+      }
+
+      // Task 2: control socket
+      group.spawn_bg(no_wait=true, allow_failure=true) <| () => {
+        while rt.running {
+          match control_server.try_accept() {
+            Some(conn) =>
+              group.spawn_bg(no_wait=true, allow_failure=true) <| () => {
+                serve_control_connection(rt, conn)
+              }
+            None => @async.sleep(interval)
+          }
+        }
+      }
+
+      // Main: timeout checker
+      while rt.running {
+        @async.sleep(1000)
+        rt.daemon.check_timeout()
+        if rt.daemon.locked && rt.sync is Some(_) {
+          rt.sync = None
+          rt.token = None
+          rt.store = @agent.AgentKeyStore::new()
+        }
+      }
+    }
+    true
   } catch {
-    _ => println("serve exited")
+    _ => false
   }
+  ignore(result)
+
+  // Cleanup
+  ssh_server.close()
+  control_server.close()
+  @uds.uds_remove(ssh_socket)
+  @uds.uds_remove(control_socket)
+  println("mbw-agent: stopped")
 }

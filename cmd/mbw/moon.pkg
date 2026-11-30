@@ -1,23 +1,21 @@
 import {
-  "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
   "moonbitlang/core/env",
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
-  "mbw/mbw/src/crypto/kdf",
-  "mbw/mbw/src/crypto/encstring",
-  "mbw/mbw/src/bitwarden/api",
-  "mbw/mbw/src/bitwarden/vault",
+  "moonbitlang/core/async/raw_fd",
   "mbw/mbw/src/runtime/config",
-  "mbw/mbw/src/runtime/daemon",
+  "mbw/mbw/src/ssh/uds",
 }
 
+pkgtype(kind: "executable")
+
 options(
-  is_main: true,
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/raw_fd",
   ],
 )
 

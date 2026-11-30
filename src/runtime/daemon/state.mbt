@@ -1,27 +1,30 @@
 ///| The daemon state machine + control socket protocol (P1.11).
+
 ///| Tracks lock/unlock state, the loaded key set, and the lock timeout.
 
-///| The daemon's state.
+///|
+/// The daemon's state.
 pub(all) struct DaemonState {
-  ///| Locked (no keys in memory) or unlocked (key material loaded).
+  /// Locked (no keys in memory) or unlocked (key material loaded).
   mut locked : Bool
-  ///| The unlocked vault key hierarchy (None when locked).
+  /// The unlocked vault key hierarchy (None when locked).
   mut vault_keys : @vault.VaultKeys?
-  ///| The loaded SSH key entries (empty when locked).
+  /// The loaded SSH key entries (empty when locked).
   mut ssh_keys : Array[VaultKey]
-  ///| Milliseconds since epoch when the vault was unlocked (0 = never).
+  /// Milliseconds since epoch when the vault was unlocked (0 = never).
   ///| M4 fix: @env.now() returns ms, not seconds. lock_timeout is in
   ///| seconds, so we compare with lock_timeout * 1000.
   mut unlocked_at : Int64
-  ///| Lock timeout in seconds (0 = never auto-lock).
-  lock_timeout : Int
-  ///| The policy.
+  /// Lock timeout in seconds (0 = never auto-lock).
+  lock_timeout : Int32
+  /// The policy.
   policy : @policy.Policy
-  ///| The audit log.
+  /// The audit log.
   audit : @policy.AuditLog
 }
 
-pub fn DaemonState::new(lock_timeout : Int) -> DaemonState {
+///|
+pub fn DaemonState::new(lock_timeout : Int32) -> DaemonState {
   {
     locked: true,
     vault_keys: None,
@@ -33,11 +36,12 @@ pub fn DaemonState::new(lock_timeout : Int) -> DaemonState {
   }
 }
 
-///| Unlock: load the key hierarchy and SSH keys into memory.
+///|
+/// Unlock: load the key hierarchy and SSH keys into memory.
 pub fn DaemonState::unlock(
   self : DaemonState,
   vault_keys : @vault.VaultKeys,
-  ssh_keys : Array[VaultKey]
+  ssh_keys : Array[VaultKey],
 ) -> Unit {
   self.vault_keys = Some(vault_keys)
   self.ssh_keys = ssh_keys
@@ -46,7 +50,8 @@ pub fn DaemonState::unlock(
   let _ = self.audit.record("-", "unlock", "system", "ok")
 }
 
-///| Lock: drop references to key material (M6: GC language — cannot zero).
+///|
+/// Lock: drop references to key material (M6: GC language — cannot zero).
 pub fn DaemonState::lock(self : DaemonState) -> Unit {
   self.vault_keys = None
   self.ssh_keys = []
@@ -54,7 +59,8 @@ pub fn DaemonState::lock(self : DaemonState) -> Unit {
   let _ = self.audit.record("-", "lock", "system", "ok")
 }
 
-///| Check if the lock timeout has expired and lock if so.
+///|
+/// Check if the lock timeout has expired and lock if so.
 pub fn DaemonState::check_timeout(self : DaemonState) -> Unit {
   if self.locked || self.lock_timeout == 0 {
     return
@@ -70,24 +76,28 @@ pub fn DaemonState::check_timeout(self : DaemonState) -> Unit {
 }
 
 ///| Control socket protocol: a simple line-based protocol.
-///| Commands:
-///|   STATUS       -> "locked" | "unlocked <n> keys"
-///|   LOCK         -> "ok"
-///|   LIST         -> one fingerprint per line
-///|   APPROVE <id> -> "ok" | "not found"
-///| All commands return "ERROR <message>" on failure.
 
-pub fn handle_control_command(
-  state : DaemonState,
-  command : String
-) -> String {
+///| Commands:
+
+///|   STATUS       -> "locked" | "unlocked <n> keys"
+
+///|   LOCK         -> "ok"
+
+///|   LIST         -> one fingerprint per line
+
+///|   APPROVE <id> -> "ok" | "not found"
+
+///|
+/// All commands return "ERROR <message>" on failure.
+pub fn handle_control_command(state : DaemonState, command : String) -> String {
   let b = @utf8.encode(command)
   // trim
   let mut end = b.length()
-  while end > 0 && (b[end - 1] == b'\n' || b[end - 1] == b'\r' || b[end - 1] == b' ') {
+  while end > 0 &&
+        (b[end - 1] == b'\n' || b[end - 1] == b'\r' || b[end - 1] == b' ') {
     end = end - 1
   }
-  let cmd : String = try @utf8.decode(b[0:end]) catch { _ => "ERROR bad input" }
+  let cmd : String = @utf8.decode(b[0:end]) catch { _ => "ERROR bad input" }
   if cmd == "STATUS" {
     if state.locked {
       "locked"

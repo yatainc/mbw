@@ -4,12 +4,15 @@ package "mbw/mbw/src/runtime/daemon"
 import {
   "mbw/mbw/src/bitwarden/api",
   "mbw/mbw/src/bitwarden/vault",
+  "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/agent",
   "mbw/mbw/src/ssh/keys",
 }
 
 // Values
+pub async fn handle_agent_control(AgentRuntime, String) -> String
+
 pub fn handle_control_command(DaemonState, String) -> String
 
 pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> LoadSshKeysResult
@@ -19,6 +22,16 @@ pub fn vault_keys_to_agent_store(Array[VaultKey]) -> @agent.AgentKeyStore
 // Errors
 
 // Types and methods
+pub(all) struct AgentRuntime {
+  mut daemon : DaemonState
+  mut sync : @api.SyncData?
+  mut token : String?
+  mut store : @agent.AgentKeyStore
+  config : @config.Config
+  mut running : Bool
+}
+pub fn AgentRuntime::new(@config.Config) -> Self
+
 pub(all) struct DaemonState {
   mut locked : Bool
   mut vault_keys : @vault.VaultKeys?

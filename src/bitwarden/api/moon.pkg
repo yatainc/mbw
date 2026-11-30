@@ -7,7 +7,5 @@ import {
 pkgtype(kind: "library")
 
 options(
-  "allow-experimental-packages": [
-    "moonbitlang/core/async/http",
-  ],
+  "allow-experimental-packages": [ "moonbitlang/core/async/http" ],
 )

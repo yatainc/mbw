@@ -1,19 +1,23 @@
 ///| Bitwarden wire types and parsers (P1.8/P1.9). Mirrors rbw `src/api.rs`.
+
 ///| JSON models use the same field names; the response parser accepts both
+
 ///| PascalCase and camelCase (Bitwarden servers have used both — rbw's
+
 ///| `rename`/`alias` pairs).
 
-
-///| `POST /identity/accounts/prelogin` response.
+///|
+/// `POST /identity/accounts/prelogin` response.
 #derive(Debug)
 pub(all) struct PreloginRes {
-  ///| 0 = PBKDF2, 1 = Argon2id
-  kdf : Int
-  kdf_iterations : Int
-  kdf_memory : Int?
-  kdf_parallelism : Int?
+  /// 0 = PBKDF2, 1 = Argon2id
+  kdf : Int32
+  kdf_iterations : Int32
+  kdf_memory : Int32?
+  kdf_parallelism : Int32?
 }
 
+///|
 fn field(j : Json, keys : Array[String]) -> Json? {
   if j is Object(obj) {
     for k in keys {
@@ -28,20 +32,23 @@ fn field(j : Json, keys : Array[String]) -> Json? {
   }
 }
 
-fn int_field(j : Json, keys : Array[String]) -> Int? {
+///|
+fn int_field(j : Json, keys : Array[String]) -> Int32? {
   match field(j, keys) {
     Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
     None => None
   }
 }
 
-fn int_opt_field(j : Json, keys : Array[String]) -> Int? {
+///|
+fn int_opt_field(j : Json, keys : Array[String]) -> Int32? {
   match field(j, keys) {
     Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
     None => None
   }
 }
 
+///|
 fn string_field(j : Json, keys : Array[String]) -> String? {
   match field(j, keys) {
     Some(v) => if v is String(s) { Some(s) } else { None }
@@ -49,6 +56,7 @@ fn string_field(j : Json, keys : Array[String]) -> String? {
   }
 }
 
+///|
 fn string_opt_field(j : Json, keys : Array[String]) -> String? {
   match field(j, keys) {
     Some(v) => if v is String(s) { Some(s) } else { None }
@@ -56,16 +64,18 @@ fn string_opt_field(j : Json, keys : Array[String]) -> String? {
   }
 }
 
+///|
 pub suberror ApiError {
-  ///| JSON did not match the expected shape.
+  /// JSON did not match the expected shape.
   BadResponse(String)
-  ///| A required field was missing.
+  /// A required field was missing.
   MissingField(String)
-  ///| An unknown KDF type or other unsupported value.
+  /// An unknown KDF type or other unsupported value.
   Unsupported(String)
 }
 
-///| Parse a prelogin response.
+///|
+/// Parse a prelogin response.
 pub fn parse_prelogin(j : Json) -> PreloginRes raise ApiError {
   let kdf = match int_field(j, ["Kdf", "kdf"]) {
     Some(v) => v
@@ -85,15 +95,17 @@ pub fn parse_prelogin(j : Json) -> PreloginRes raise ApiError {
   }
 }
 
-///| `POST /identity/connect/token` (password grant) response.
+///|
+/// `POST /identity/connect/token` (password grant) response.
 #derive(Debug)
 pub(all) struct TokenRes {
   access_token : String
   refresh_token : String
-  ///| The profile's protectedSymmetricKey (EncString).
+  /// The profile's protectedSymmetricKey (EncString).
   key : String
 }
 
+///|
 pub fn parse_token(j : Json) -> TokenRes raise ApiError {
   {
     access_token: match string_field(j, ["access_token"]) {
@@ -111,64 +123,70 @@ pub fn parse_token(j : Json) -> TokenRes raise ApiError {
   }
 }
 
-///| An SSH key cipher entry, as carried in the sync response.
+///|
+/// An SSH key cipher entry, as carried in the sync response.
 #derive(Debug)
 pub(all) struct SyncSshKeyEntry {
   id : String
   name : String
   organization_id : String?
-  ///| EncString-protected item key, when the cipher has one.
+  /// EncString-protected item key, when the cipher has one.
   key : String?
-  ///| EncString-protected OpenSSH private key text.
+  /// EncString-protected OpenSSH private key text.
   private_key : String?
-  ///| EncString-protected OpenSSH public key line.
+  /// EncString-protected OpenSSH public key line.
   public_key : String?
-  ///| EncString-protected fingerprint (as stored).
+  /// EncString-protected fingerprint (as stored).
   fingerprint : String?
 }
 
 ///| A vault cipher entry (any type). For SSH keys (type 5), the ssh_key
-///| field is populated. For logins (type 1), login fields are populated.
+
+///|
+/// field is populated. For logins (type 1), login fields are populated.
 #derive(Debug)
 pub(all) struct SyncCipherEntry {
   id : String
   name : String
-  ///| Cipher type: 1=Login, 2=SecureNote, 3=Card, 4=Identity, 5=SshKey
-  cipher_type : Int
+  /// Cipher type: 1=Login, 2=SecureNote, 3=Card, 4=Identity, 5=SshKey
+  cipher_type : Int32
   organization_id : String?
-  ///| EncString-protected item key, when the cipher has one.
+  /// EncString-protected item key, when the cipher has one.
   key : String?
-  ///| EncString-protected fields (per type). None = not set.
+  /// EncString-protected fields (per type). None = not set.
   login_username : String?
   login_password : String?
   login_totp : String?
   note : String?
-  ///| SSH key specific fields.
+  /// SSH key specific fields.
   ssh_private_key : String?
   ssh_public_key : String?
   ssh_fingerprint : String?
 }
 
-///| The sync response profile.
+///|
+/// The sync response profile.
 #derive(Debug)
 pub(all) struct SyncProfile {
-  ///| protectedSymmetricKey (EncString).
+  /// protectedSymmetricKey (EncString).
   key : String
-  ///| protectedPrivateKey (EncString).
+  /// protectedPrivateKey (EncString).
   private_key : String
-  ///| (org id, protected org key) pairs.
+  /// (org id, protected org key) pairs.
   organizations : Array[(String, String)]
 }
 
-///| The parts of the sync response mbw consumes.
+///|
+/// The parts of the sync response mbw consumes.
 #derive(Debug)
 pub(all) struct SyncData {
   profile : SyncProfile
   ssh_key_entries : Array[SyncSshKeyEntry]
-  ///| All cipher entries (including SSH keys) for CLI access.
+  /// All cipher entries (including SSH keys) for CLI access.
   cipher_entries : Array[SyncCipherEntry]
 }
 
+///|
 pub fn parse_sync(j : Json) -> SyncData raise ApiError {
   let profile_j = match field(j, ["Profile", "profile"]) {
     Some(v) => v
@@ -189,26 +207,25 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
   match field(profile_j, ["Organizations", "organizations"]) {
     Some(orgs) =>
       if orgs is Array(arr) {
-        
-          for org in arr {
-            let id = match string_field(org, ["Id", "id"]) {
-              Some(v) => v
-              None => raise MissingField("Organization.Id")
-            }
-            let key = match string_field(org, ["Key", "key"]) {
-              Some(v) => v
-              None => raise MissingField("Organization.Key")
-            }
-            profile.organizations.push((id, key))
+        for org in arr {
+          let id = match string_field(org, ["Id", "id"]) {
+            Some(v) => v
+            None => raise MissingField("Organization.Id")
           }
+          let key = match string_field(org, ["Key", "key"]) {
+            Some(v) => v
+            None => raise MissingField("Organization.Key")
+          }
+          profile.organizations.push((id, key))
         }
+      }
     None => ()
   }
   let ciphers_j = match field(j, ["Ciphers", "ciphers"]) {
     Some(v) => v
     None => raise MissingField("Ciphers")
   }
-  if! (ciphers_j is Array(_)) {
+  if !(ciphers_j is Array(_)) {
     raise BadResponse("Ciphers is not an array")
   }
   let cipher_arr : Array[Json] = match ciphers_j {
@@ -220,7 +237,7 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
   for cipher in cipher_arr {
     // deleted ciphers are skipped (rbw: deleted_date is Some -> None)
     // Only skip if deletedDate has an actual (non-null) value
-    if (field(cipher, ["DeletedDate", "deletedDate"])) is Some(String(_)) {
+    if field(cipher, ["DeletedDate", "deletedDate"]) is Some(String(_)) {
       continue
     }
     let cipher_type = match int_field(cipher, ["Type", "type"]) {
@@ -240,7 +257,11 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
 
     // Extract login fields (type 1)
     let login_j = field(cipher, ["Login", "login"])
-    let (login_username, login_password, login_totp) : (String?, String?, String?) = match login_j {
+    let (login_username, login_password, login_totp) : (
+      String?,
+      String?,
+      String?,
+    ) = match login_j {
       Some(lj) => {
         let u = string_opt_field(lj, ["Username", "username"])
         let p = string_opt_field(lj, ["Password", "password"])
@@ -255,11 +276,14 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
 
     // Extract SSH key fields (type 5)
     let ssh_key = field(cipher, ["SshKey", "sshKey"])
-    let (ssh_priv, ssh_pub, ssh_fp) : (String?, String?, String?) = match ssh_key {
+    let (ssh_priv, ssh_pub, ssh_fp) : (String?, String?, String?) = match
+      ssh_key {
       Some(sk) => {
         let p = string_opt_field(sk, ["PrivateKey", "privateKey"])
         let pub_k = string_opt_field(sk, ["PublicKey", "publicKey"])
-        let fp = string_opt_field(sk, ["KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint"])
+        let fp = string_opt_field(sk, [
+          "KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint",
+        ])
         (p, pub_k, fp)
       }
       None => (None, None, None)
@@ -293,9 +317,11 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
         key: item_key,
         private_key: string_opt_field(ssh_key, ["PrivateKey", "privateKey"]),
         public_key: string_opt_field(ssh_key, ["PublicKey", "publicKey"]),
-        fingerprint: string_opt_field(ssh_key, ["KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint"]),
+        fingerprint: string_opt_field(ssh_key, [
+          "KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint",
+        ]),
       })
     }
   }
-  { profile, ssh_key_entries: entries, cipher_entries }
+  { profile, ssh_key_entries: entries, cipher_entries, }
 }

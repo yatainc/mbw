@@ -1,15 +1,20 @@
 ///| ssh-agent protocol codec tests. Handcrafted frames (draft-miller-ssh-agent
-///| layouts) plus roundtrips.
 
+///|
+/// layouts) plus roundtrips.
 fn unhex(s : String) -> Bytes {
-  try @hex.decode(s) catch { _ => abort("malformed fixture hex") }
+  @hex.decode(s) catch {
+    _ => abort("malformed fixture hex")
+  }
 }
 
+///|
 test "parse_request: REQUEST_IDENTITIES (empty payload)" {
   let req = parse_request(b"\x0b")
   assert_eq(req is RequestIdentities, true)
 }
 
+///|
 test "parse_request: SIGN_REQUEST with key, data and flags" {
   // type 13 + string("key") + string("data") + u32(6 = SHA2_256|SHA2_512)
   let w = @wire.WireBuf::new()
@@ -28,6 +33,7 @@ test "parse_request: SIGN_REQUEST with key, data and flags" {
   }
 }
 
+///|
 test "parse_request: unknown type is an error" {
   let outcome : String = try {
     let _ = parse_request(b"\x1d")
@@ -39,20 +45,25 @@ test "parse_request: unknown type is an error" {
   assert_eq(outcome, "unknown")
 }
 
+///|
 test "encode_response: FAILURE frame is length 1, type 5" {
   let frame = encode_response(Failure)
   assert_eq(@hex.encode(frame), "0000000105")
 }
 
+///|
 test "encode/read_frame: IDENTITIES_ANSWER roundtrip" {
-  let resp = IdentitiesAnswer([(b"blob-1", "comment one"), (b"blob-2", "comment two")])
+  let resp = IdentitiesAnswer([
+    (b"blob-1", "comment one"),
+    (b"blob-2", "comment two"),
+  ])
   let frame = encode_response(resp)
   // read it back
   let (body, next) = read_frame(frame, 0).unwrap()
   assert_eq(next, frame.length())
   assert_eq(body[0], IDENTITIES_ANSWER)
-  let r = @wire.Reader::of(body, pos = 1)
-  let n = (r.read_u32()).reinterpret_as_int()
+  let r = @wire.Reader::of(body, pos=1)
+  let n = r.read_u32().reinterpret_as_int()
   assert_eq(n, 2)
   assert_eq(r.read_string(), b"blob-1")
   assert_eq(r.read_string(), @utf8.encode("comment one"))
@@ -61,15 +72,17 @@ test "encode/read_frame: IDENTITIES_ANSWER roundtrip" {
   assert_eq(r.remaining(), 0)
 }
 
+///|
 test "encode_response: SIGN_RESPONSE wraps the signature blob" {
   let sig = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x40AAAA"
   let frame = encode_response(SignResponse(sig))
   let (body, _) = read_frame(frame, 0).unwrap()
-  let r = @wire.Reader::of(body, pos = 1)
+  let r = @wire.Reader::of(body, pos=1)
   assert_eq(r.read_string(), sig)
   assert_eq(r.remaining(), 0)
 }
 
+///|
 test "read_frame: incomplete frame returns None (come back later)" {
   // declares 16-byte body, only 3 present
   let data = unhex("00000010010b0000")
@@ -88,6 +101,7 @@ test "read_frame: incomplete frame returns None (come back later)" {
   assert_eq(n2, two.length())
 }
 
+///|
 test "read_frame: zero-length body is invalid" {
   let data = unhex("00000000")
   assert_eq(read_frame(data, 0) is None, true)

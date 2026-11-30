@@ -1,6 +1,7 @@
 ///| API client tests: pure request construction (form bodies, URL
-///| encoding) with rbw's exact field semantics.
 
+///|
+/// encoding) with rbw's exact field semantics.
 test "url_encode: unreserved kept, others percent-encoded" {
   assert_eq(url_encode("user@example.com"), "user%40example.com")
   assert_eq(url_encode("correct horse"), "correct%20horse")
@@ -9,6 +10,7 @@ test "url_encode: unreserved kept, others percent-encoded" {
   assert_eq(url_encode("+/="), "%2B%2F%3D")
 }
 
+///|
 test "token_password_grant_body: field set and order" {
   let body = token_password_grant_body(
     "user@example.com",
@@ -30,12 +32,10 @@ test "token_password_grant_body: field set and order" {
   assert_eq(body.contains("twoFactorProvider=0"), true)
 }
 
+///|
 test "token_client_credentials_body" {
   let body = token_client_credentials_body(
-    "user@example.com",
-    "user.abcdef",
-    "secret",
-    "device-id",
+    "user@example.com", "user.abcdef", "secret", "device-id",
   )
   assert_eq(body.contains("grant_type=client_credentials"), true)
   assert_eq(body.contains("scope=api%20offline_access"), true)
@@ -45,10 +45,10 @@ test "token_client_credentials_body" {
   assert_eq(body.contains("deviceName=mbw"), true)
 }
 
+///|
 test "refresh_grant_body" {
   let body = refresh_grant_body("cli", "refresh-token")
   assert_eq(
-    body,
-    "grant_type=refresh_token&client_id=cli&refresh_token=refresh-token",
+    body, "grant_type=refresh_token&client_id=cli&refresh_token=refresh-token",
   )
 }

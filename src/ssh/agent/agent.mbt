@@ -1,39 +1,47 @@
 ///| The ssh-agent request dispatcher: connects the protocol codec
+
 ///| (ssh/msg) with key material and signing (ssh/keys).
+
 ///| Pure functions — the transport lives in ssh/uds, the daemon policy in
+
 ///| runtime (audit/approval wiring lands there).
 
-///| One loaded key: the private key plus the comment served with it.
+///|
+/// One loaded key: the private key plus the comment served with it.
 pub(all) struct AgentKeyEntry {
   key : @keys.SshPrivateKey
   comment : String
 }
 
+///|
 pub suberror AgentError {
-  ///| No loaded key matches the requested public key blob.
+  /// No loaded key matches the requested public key blob.
   KeyNotFound
-  ///| The key type or flags are unsupported (e.g. RSA without a SHA2 flag).
+  /// The key type or flags are unsupported (e.g. RSA without a SHA2 flag).
   Unsupported(String)
-  ///| The key could not be parsed.
+  /// The key could not be parsed.
   BadKey(String)
 }
 
-///| The keys this agent serves.
+///|
+/// The keys this agent serves.
 pub(all) struct AgentKeyStore {
   entries : Array[AgentKeyEntry]
 }
 
+///|
 pub fn AgentKeyStore::new() -> AgentKeyStore {
-  { entries: [] }
+  { entries: [], }
 }
 
-///| Load an OpenSSH private key (text) with a comment.
+///|
+/// Load an OpenSSH private key (text) with a comment.
 pub fn AgentKeyStore::add_openssh(
   self : AgentKeyStore,
   text : String,
-  comment : String
+  comment : String,
 ) -> Unit raise AgentError {
-  let key = try @keys.parse_openssh_private(text) catch {
+  let key = @keys.parse_openssh_private(text) catch {
     e => {
       let what : String = match e {
         @keys.Unexpected(m) => "unexpected: \{m}"
@@ -44,12 +52,13 @@ pub fn AgentKeyStore::add_openssh(
       raise BadKey(what)
     }
   }
-  self.entries.push({ key, comment })
+  self.entries.push({ key, comment, })
 }
 
-///| Identities for SSH_AGENT_IDENTITIES_ANSWER: (blob, comment) pairs.
+///|
+/// Identities for SSH_AGENT_IDENTITIES_ANSWER: (blob, comment) pairs.
 pub fn AgentKeyStore::identities(
-  self : AgentKeyStore
+  self : AgentKeyStore,
 ) -> Array[(Bytes, String)] {
   let out : Array[(Bytes, String)] = []
   for entry in self.entries {
@@ -59,30 +68,33 @@ pub fn AgentKeyStore::identities(
 }
 
 ///| Sign `data` with the key whose public blob is `key_blob`, honoring the
-///| agent flags (RSA SHA2 selection). Returns the SSH signature blob.
+
+///|
+/// agent flags (RSA SHA2 selection). Returns the SSH signature blob.
 pub fn AgentKeyStore::sign(
   self : AgentKeyStore,
   key_blob : Bytes,
   data : Bytes,
-  flags : UInt
+  flags : UInt32,
 ) -> Bytes raise AgentError {
   for entry in self.entries {
     if entry.key.public().to_blob() == key_blob {
-      return (match entry.key {
+      return match entry.key {
         @keys.Ed25519(seed, _a) =>
-          try @keys.sign_ed25519(seed, data) catch {
+          @keys.sign_ed25519(seed, data) catch {
             e => raise map_sign(e)
           }
         @keys.Rsa(n, e, d, _p, _q) =>
-          try @keys.sign_rsa(n, e, d, data, flags) catch {
+          @keys.sign_rsa(n, e, d, data, flags) catch {
             e => raise map_sign(e)
           }
-      })
+      }
     }
   }
   raise KeyNotFound
 }
 
+///|
 fn map_sign(e : @keys.SignError) -> AgentError {
   match e {
     @keys.Unsupported(m) => Unsupported(m)
@@ -90,22 +102,22 @@ fn map_sign(e : @keys.SignError) -> AgentError {
 }
 
 ///| Handle one request body; always produces a complete response frame.
+
 ///| Any failure maps to SSH_AGENT_FAILURE (never a crash, never a hang —
-///| the agent serves other clients afterwards).
+
+///|
+/// the agent serves other clients afterwards).
 pub fn handle_request(
   store : AgentKeyStore,
-  body : Bytes
+  body : Bytes,
 ) -> @msg.AgentResponse {
-  let req : @msg.AgentRequest? = try {
-    Some(@msg.parse_request(body))
-  } catch {
+  let req : @msg.AgentRequest? = Some(@msg.parse_request(body)) catch {
     _ => None
   }
   match req {
-    Some(@msg.RequestIdentities) =>
-      @msg.IdentitiesAnswer(store.identities())
+    Some(@msg.RequestIdentities) => @msg.IdentitiesAnswer(store.identities())
     Some(@msg.SignRequest(key_blob, data, flags)) => {
-      let signature = try store.sign(key_blob, data, flags) catch { _ => b"" }
+      let signature = store.sign(key_blob, data, flags) catch { _ => b"" }
       if signature.length() == 0 {
         @msg.Failure
       } else {
@@ -117,21 +129,20 @@ pub fn handle_request(
 }
 
 ///| H2 fix: policy-aware request handling. The daemon passes its policy
-///| and audit log; SignRequest is checked before signing.
+
+///|
+/// and audit log; SignRequest is checked before signing.
 pub fn handle_request_with_policy(
   store : AgentKeyStore,
   policy : @policy.Policy,
   audit : @policy.AuditLog,
-  body : Bytes
+  body : Bytes,
 ) -> @msg.AgentResponse {
-  let req : @msg.AgentRequest? = try {
-    Some(@msg.parse_request(body))
-  } catch {
+  let req : @msg.AgentRequest? = Some(@msg.parse_request(body)) catch {
     _ => None
   }
   match req {
-    Some(@msg.RequestIdentities) =>
-      @msg.IdentitiesAnswer(store.identities())
+    Some(@msg.RequestIdentities) => @msg.IdentitiesAnswer(store.identities())
     Some(@msg.SignRequest(key_blob, data, flags)) => {
       // H2: check the policy before signing
       // Find the matching key's fingerprint for the policy check
@@ -139,7 +150,7 @@ pub fn handle_request_with_policy(
       let decision = policy.check(fingerprint, @policy.Sign)
       match decision {
         @policy.AutoApprove => {
-          let signature = try store.sign(key_blob, data, flags) catch { _ => b"" }
+          let signature = store.sign(key_blob, data, flags) catch { _ => b"" }
           if signature.length() == 0 {
             let _ = audit.record(fingerprint, "sign", "auto", "denied")
             @msg.Failure
@@ -151,7 +162,12 @@ pub fn handle_request_with_policy(
         @policy.RequireApproval(request_id) => {
           // Not yet wired to the approval queue — deny for now
           // (fail-safe: without an approval mechanism, we refuse)
-          let _ = audit.record(fingerprint, "sign", "pending:\{request_id}", "denied")
+          let _ = audit.record(
+            fingerprint,
+            "sign",
+            "pending:\{request_id}",
+            "denied",
+          )
           @msg.Failure
         }
       }
@@ -160,7 +176,8 @@ pub fn handle_request_with_policy(
   }
 }
 
-///| Find the fingerprint of the key matching `key_blob`, or "-" if not found.
+///|
+/// Find the fingerprint of the key matching `key_blob`, or "-" if not found.
 fn find_fingerprint(store : AgentKeyStore, key_blob : Bytes) -> String {
   for entry in store.entries {
     if entry.key.public().to_blob() == key_blob {

@@ -129,7 +129,9 @@ pub fn derive_keys(
       }
       // M2: upper bound — Bitwarden defaults 600k, max recommended ~2M
       if iterations > 10_000_000 {
-        raise Pbkdf2TooManyIterations("iterations: \{iterations} (max 10000000)")
+        raise Pbkdf2TooManyIterations(
+          "iterations: \{iterations} (max 10000000)",
+        )
       }
       @pbkdf2.key(pw, salt, sha256, rounds=iterations, len=32)
     }

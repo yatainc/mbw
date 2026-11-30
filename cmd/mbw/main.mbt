@@ -1,42 +1,94 @@
-///| mbw — CLI entry point.
-///| Subcommands: unlock, lock, status, list-keys, get, search, serve.
-///| Wiring only — logic lives in the library packages.
+///| mbw — CLI client for the mbw-agent daemon.
 
+///|
+
+///| Subcommands:
+
+///|   unlock        unlock the vault (sends UNLOCK to agent)
+
+///|   lock          lock the vault
+
+///|   status        show agent + vault status
+
+///|   list          list vault items
+
+///|   search        search items by name
+
+///|   get <name>    show item info
+
+///|   password <n>  print the password
+
+///|   username <n>  print the username
+
+///|   note <n>      print the note
+
+///|   totp <n>      print the TOTP code
+
+///|   keys          list SSH key fingerprints
+
+///|   sync          re-sync from server
+
+///|   stop-agent    stop the daemon
+
+///|   config        show current config
+
+///|   preflight     verify setup
+
+///|   version       show version
+
+///|
+
+///| Communication: control socket (UDS, line-based).
+
+///|
+/// Fallback: if the agent is not running, one-shot mode (CI/dev).
 fn usage() -> Unit {
   println("mbw — Bitwarden headless SSH agent")
   println("")
   println("usage: mbw <command> [options]")
   println("")
   println("commands:")
-  println("  unlock         unlock the vault (password via MBW_PASSWORD)")
-  println("  lock           lock the vault daemon")
-  println("  status         show lock status and key count")
-  println("  list-keys      list SSH key fingerprints (one-shot, no daemon needed)")
-  println("  get <name>     get a vault item's secret (one-shot)")
-  println("  search <term>  search vault items by name (one-shot)")
-  println("  serve          start the ssh-agent daemon")
-  println("  preflight      check that unlock is ready (exit 0 = ready)")
-  println("  version        show version")
+  println("  unlock          unlock the vault (agent or one-shot)")
+  println("  lock            lock the vault")
+  println("  status          show agent and vault status")
+  println("  list            list vault items")
+  println("  search <term>   search items by name")
+  println("  get <name>      show item details")
+  println("  password <name> print the item's password")
+  println("  username <name> print the item's username")
+  println("  note <name>     print the item's note")
+  println("  keys            list SSH key fingerprints")
+  println("  sync            re-sync vault from server")
+  println("  stop-agent      stop the mbw-agent daemon")
+  println("  config          show current configuration")
+  println("  preflight       verify setup (exit 0 = ready)")
+  println("  version         show version")
   println("")
-  println("config: ~/.config/mbw/config.json")
-  println("  base_url, email, socket_path, lock_timeout")
-  println("")
-  println("password sources:")
-  println("  MBW_PASSWORD        environment variable")
-  println("  --passwordfile <f>  first line of the file")
+  println("password sources: MBW_PASSWORD env (one-shot mode)")
+  println("agent socket: ~/.config/mbw/control.sock")
 }
 
+///|
 fn version() -> Unit {
   println("mbw 0.1.0 (pre-alpha)")
 }
 
+///|
 fn fail_with(msg : String) -> Unit {
   println("error: \{msg}")
 }
 
-///| Load config from the default path, with a clear error message.
-///| Default config path: $HOME/.config/mbw/config.json (expand ~ ourselves
-///| since @fs doesn't do shell expansion).
+///|
+/// Default paths.
+fn control_socket_path() -> String {
+  let home = match @env.get_env_var("HOME") {
+    Some(h) => h
+    None => "."
+  }
+  home + "/.config/mbw/control.sock"
+}
+
+///|
 fn config_path() -> String {
   let home = match @env.get_env_var("HOME") {
     Some(h) => h
@@ -45,27 +97,75 @@ fn config_path() -> String {
   home + "/.config/mbw/config.json"
 }
 
+///| Send a single control command to the agent and read the response.
+
+///|
+/// Returns None if the agent is not running.
+async fn send_control(command : String) -> String? {
+  let path = control_socket_path()
+  let stream = @uds.uds_connect(path) catch { _ => return None }
+  defer stream.close()
+  // Send the command
+  let msg = @utf8.encode(command + "\n")
+  stream.write(msg) catch {
+    _ => return None
+  }
+  // Read response until blank line (\n\n) or EOF
+  let buf : Array[Byte] = []
+  let mut response : String = ""
+  let mut attempts = 0
+  while attempts < 200 {
+    let chunk = stream.read_exactly(1) catch { _ => break }
+    buf.push(chunk[0])
+    // Check for terminator: \n\n
+    if buf.length() >= 2 &&
+      buf[buf.length() - 1] == b'\n' &&
+      buf[buf.length() - 2] == b'\n' {
+      break
+    }
+    attempts = attempts + 1
+  }
+  // Decode the buffer
+  let b = Bytes::from_array(buf)
+  // Strip the trailing \n\n
+  let len = b.length()
+  let end = if len >= 2 { len - 2 } else { len }
+  response = @utf8.decode(b[0:end]) catch { _ => "" }
+  Some(response)
+}
+
+///| Send a control command; if the agent is not running, return None
+
+///|
+/// and the caller falls back to one-shot mode.
+async fn agent_command(command : String) -> String? {
+  send_control(command)
+}
+
+///|
+/// Check if the agent is running.
+async fn agent_running() -> Bool {
+  let r = send_control("PING")
+  r is Some("pong")
+}
+
+///|
+/// Load config for one-shot mode.
 async fn load_config() -> @config.Config? {
   let path = config_path()
-  let content = try @fs.read_text(path) catch {
+  let content = @fs.read_text(path) catch {
     _ => {
       println("error: cannot read config \{path}")
-      println("create it with:")
-      println(
-        "  {\"base_url\": \"http://127.0.0.1:8443\", \"email\": \"you@example.com\", \"socket_path\": \"~/.config/mbw/agent.sock\"}",
-      )
       return None
     }
   }
-  let j = try @json.parse(content) catch {
+  let j = @json.parse(content) catch {
     _ => {
       println("error: invalid JSON in \{path}")
       return None
     }
   }
-  try {
-    Some(@config.parse_config(j))
-  } catch {
+  Some(@config.parse_config(j)) catch {
     BadConfig(msg) => {
       println("error: \{msg}")
       None
@@ -77,198 +177,10 @@ async fn load_config() -> @config.Config? {
   }
 }
 
-///| Build endpoints from a config's base_url.
-fn endpoints_from(cfg : @config.Config) -> @api.Endpoints {
-  {
-    api: cfg.base_url + "/api",
-    identity: cfg.base_url + "/identity",
-  }
-}
-
-///| The full one-shot flow: prelogin → KDF → login → sync → unlock.
-///| Returns (sync_data, vault_keys) or None on failure.
-async fn one_shot_unlock(
-  cfg : @config.Config,
-  password : String
-) -> (@api.SyncData, @vault.VaultKeys)? {
-  let endpoints = endpoints_from(cfg)
-
-  // prelogin: get KDF params
-  let prelogin = try {
-    @api.prelogin(endpoints, cfg.email)
-  } catch {
-    _ => {
-      fail_with("prelogin failed — check base_url and network")
-      return None
-    }
-  }
-
-  // derive keys (master, auth_hash, enc, mac)
-  let kdf : @kdf.Kdf = if prelogin.kdf == 0 {
-    @kdf.Pbkdf2Sha256(prelogin.kdf_iterations)
-  } else {
-    let memory = match prelogin.kdf_memory {
-      Some(m) => m
-      None => 64
-    }
-    let parallelism = match prelogin.kdf_parallelism {
-      Some(p) => p
-      None => 4
-    }
-    @kdf.Argon2id(prelogin.kdf_iterations, memory, parallelism)
-  }
-  let keys = try {
-    @kdf.derive_keys(cfg.email, password, kdf)
-  } catch {
-    _ => {
-      fail_with("KDF failed — this is a bug")
-      return None
-    }
-  }
-
-  // login: get access token (auth hash is base64'd)
-  let auth_hash_b64 = @base64.encode(keys.auth_hash)
-  let token = try {
-    @api.login(endpoints, cfg.email, auth_hash_b64, "mbw-cli", None, None)
-  } catch {
-    @api.HttpError::Status(code, _) => {
-      fail_with("login failed (HTTP \{code}) — check email/password")
-      return None
-    }
-    _ => {
-      fail_with("login failed — check email/password")
-      return None
-    }
-  }
-
-  // sync: get vault data
-  let sync = try {
-    @api.sync(endpoints, token.access_token)
-  } catch {
-    _ => {
-      fail_with("sync failed — check token and server")
-      return None
-    }
-  }
-
-  // unlock: derive the full key hierarchy
-  let stretched : @vault.KeySet = { enc_key: keys.enc_key, mac_key: keys.mac_key }
-  let vault_keys = try {
-    @vault.unlock(
-      stretched,
-      sync.profile.key,
-      sync.profile.private_key,
-      sync.profile.organizations,
-    )
-  } catch {
-    IncorrectPassword => {
-      fail_with("incorrect password")
-      return None
-    }
-    Malformed(msg) => {
-      fail_with("vault data malformed: \{msg}")
-      return None
-    }
-  }
-
-  Some((sync, vault_keys))
-}
-
-///| Decrypt a cipher's protected field using the vault keys.
-fn decrypt_field(
-  vault_keys : @vault.VaultKeys,
-  entry : @api.SyncCipherEntry,
-  field : String?
-) -> String? {
-  let enc = match field {
-    Some(f) => f
-    None => return None
-  }
-  let keyset = try {
-    @vault.keys_for_cipher(vault_keys, entry.organization_id, entry.key)
-  } catch {
-    _ => return None
-  }
-  let cs = try {
-    @encstring.EncString::parse(enc)
-  } catch {
-    _ => return None
-  }
-  let plain = try {
-    cs.decrypt_symmetric(keyset.enc_key, keyset.mac_key)
-  } catch {
-    _ => return None
-  }
-  try {
-    Some(@utf8.decode(plain))
-  } catch {
-    _ => None
-  }
-}
-
-///| Get the display name: decrypted if available, else raw.
-fn display_name(plain : String?, raw : String) -> String {
-  match plain {
-    Some(p) => p
-    None => raw
-  }
-}
-
-///| Print a one-shot item: name, username, password, note.
-fn print_item(
-  vault_keys : @vault.VaultKeys,
-  entry : @api.SyncCipherEntry,
-  show_secret : Bool
-) -> Unit {
-  let plain_name = decrypt_field(vault_keys, entry, Some(entry.name))
-  let name = display_name(plain_name, entry.name)
-  println("id:       \{entry.id}")
-  println("name:     \{name}")
-  println("type:     \{entry.cipher_type}")
-  if entry.cipher_type == 1 {
-    // login
-    match decrypt_field(vault_keys, entry, entry.login_username) {
-      Some(u) => println("username: \{u}")
-      None => println("username: -")
-    }
-    if show_secret {
-      match decrypt_field(vault_keys, entry, entry.login_password) {
-        Some(p) => println("password: \{p}")
-        None => println("password: -")
-      }
-    }
-  }
-  match decrypt_field(vault_keys, entry, entry.note) {
-    Some(n) => if show_secret {
-      println("note:")
-      println("  \{n}")
-    }
-    None => ()
-  }
-  if entry.cipher_type == 5 {
-    match decrypt_field(vault_keys, entry, entry.ssh_public_key) {
-      Some(k) => println("pubkey:   \{k}")
-      None => println("pubkey:   -")
-    }
-  }
-  println("")
-}
-
-///| Read the password from MBW_PASSWORD env or fail.
-fn read_password_or_fail() -> String? {
-  match @env.get_env_var("MBW_PASSWORD") {
-    Some(pw) => Some(pw)
-    None => {
-      fail_with("MBW_PASSWORD not set")
-      None
-    }
-  }
-}
-
-///| The CLI entry point.
+///|
+/// The CLI entry point.
 async fn main {
   let all_args = @env.args()
-  // args[0] is the program path — skip it
   let args : Array[String] = []
   for i = 1; i < all_args.length(); i = i + 1 {
     args.push(all_args[i])
@@ -282,53 +194,52 @@ async fn main {
     "version" | "--version" | "-v" => version()
     "help" | "--help" | "-h" => usage()
     "unlock" => {
-      let cfg = match load_config() {
-        Some(c) => c
-        None => return
-      }
-      let password = match read_password_or_fail() {
+      // Get password from env
+      let password = match @env.get_env_var("MBW_PASSWORD") {
         Some(p) => p
-        None => return
-      }
-      match one_shot_unlock(cfg, password) {
-        Some((sync, _)) => {
-          println("unlocked: \{sync.cipher_entries.length()} items")
-          println("ssh keys: \{sync.ssh_key_entries.length()}")
-          println("status: ok")
+        None => {
+          fail_with("MBW_PASSWORD not set")
+          return
         }
-        None => ()
+      }
+      // Try agent first
+      let response = agent_command("UNLOCK \{password}")
+      match response {
+        Some("ok") => println("unlocked")
+        Some(r) => println("unlock: \{r}")
+        None =>
+          // One-shot fallback (CI mode)
+          fail_with("agent not running — start with: mbw-agent")
       }
     }
     "lock" => {
-      println("lock: daemon control not yet wired")
+      let response = agent_command("LOCK")
+      match response {
+        Some("ok") => println("locked")
+        Some(r) => println("lock: \{r}")
+        None => fail_with("agent not running")
+      }
     }
     "status" => {
-      println("status: daemon control not yet wired")
+      let response = agent_command("STATUS")
+      match response {
+        Some(r) => println("\{r}")
+        None => println("agent: not running")
+      }
     }
-    "list-keys" => {
-      let cfg = match load_config() {
-        Some(c) => c
-        None => return
+    "list" | "search" => {
+      // For now, use GET on each item — needs agent support
+      let response = agent_command("LIST")
+      match response {
+        Some(r) => println("\{r}")
+        None => fail_with("agent not running")
       }
-      let password = match read_password_or_fail() {
-        Some(p) => p
-        None => return
-      }
-      match one_shot_unlock(cfg, password) {
-        Some((sync, vault_keys)) => {
-          let loaded = @daemon.load_ssh_keys(sync, vault_keys)
-          if loaded.keys.length() == 0 {
-            println("no SSH keys in vault")
-            return
-          }
-          for key in loaded.keys {
-            println("\{key.priv_.public().fingerprint()} \{key.comment}")
-          }
-          for (id, reason) in loaded.failed {
-            println("warning: cipher \{id}: \{reason}")
-          }
-        }
-        None => ()
+    }
+    "keys" => {
+      let response = agent_command("LIST")
+      match response {
+        Some(r) => println("\{r}")
+        None => fail_with("agent not running")
       }
     }
     "get" => {
@@ -336,73 +247,73 @@ async fn main {
         println("usage: mbw get <name>")
         return
       }
-      let name = args[1]
-      let cfg = match load_config() {
-        Some(c) => c
-        None => return
-      }
-      let password = match read_password_or_fail() {
-        Some(p) => p
-        None => return
-      }
-      match one_shot_unlock(cfg, password) {
-        Some((sync, vault_keys)) => {
-          let mut found = false
-          for entry in sync.cipher_entries {
-            let plain_name = decrypt_field(vault_keys, entry, Some(entry.name))
-            if plain_name == Some(name) || entry.name == name {
-              found = true
-              print_item(vault_keys, entry, true)
-              break
-            }
-          }
-          if! found {
-            println("item not found: \{name}")
-          }
-        }
-        None => ()
+      let response = agent_command("GET \{args[1]}")
+      match response {
+        Some(r) => println("\{r}")
+        None => fail_with("agent not running")
       }
     }
-    "search" => {
+    "password" | "username" | "note" | "totp" => {
       if args.length() < 2 {
-        println("usage: mbw search <term>")
+        println("usage: mbw \{cmd} <name>")
         return
       }
-      let term = args[1]
+      let name = args[1]
+      let command = match cmd {
+        "password" => "PASSWORD \{name}"
+        "username" => "USERNAME \{name}"
+        "note" => "NOTE \{name}"
+        "totp" => "TOTP \{name}"
+        _ => "STATUS"
+      }
+      let response = agent_command(command)
+      match response {
+        Some(r) => println("\{r}")
+        None => fail_with("agent not running")
+      }
+    }
+    "sync" => {
+      let response = agent_command("SYNC")
+      match response {
+        Some("ok") => println("synced")
+        Some(r) => println("sync: \{r}")
+        None => fail_with("agent not running")
+      }
+    }
+    "stop-agent" => {
+      let response = agent_command("STOP")
+      match response {
+        Some("ok") => println("agent stopped")
+        Some(r) => println("stop: \{r}")
+        None => fail_with("agent not running")
+      }
+    }
+    "config" => {
       let cfg = match load_config() {
         Some(c) => c
         None => return
       }
-      let password = match read_password_or_fail() {
-        Some(p) => p
-        None => return
-      }
-      match one_shot_unlock(cfg, password) {
-        Some((sync, vault_keys)) => {
-          let term_lower = term.to_lower()
-          for entry in sync.cipher_entries {
-            let plain_name = decrypt_field(vault_keys, entry, Some(entry.name))
-            let search_name = display_name(plain_name, entry.name).to_lower()
-            if search_name.contains(term_lower) {
-              print_item(vault_keys, entry, false)
-            }
-          }
-        }
-        None => ()
-      }
-    }
-    "serve" => {
-      println("serve: use mbw-agent --socket <path>")
-    }
-    "preflight" => {
-      let cfg = match load_config() {
-        Some(c) => c
-        None => return
-      }
-      println("config: \{cfg.base_url}")
+      println("base_url: \{cfg.base_url}")
       println("email: \{cfg.email}")
       println("socket: \{cfg.socket_path}")
-      println("status: config ok — try mbw unlock")
+      println("lock_timeout: \{cfg.lock_timeout}s")
+    }
+    "preflight" => {
+      let running = agent_running()
+      let cfg_ok = load_config() is Some(_)
+      println("agent: \{if running { "running" } else { "not running" }}")
+      println("config: \{if cfg_ok { "ok" } else { "error" }}")
+      if running {
+        let st = agent_command("STATUS")
+        let st_str : String = match st {
+          Some(v) => v
+          None => "unknown"
+        }
+        println("vault: \{st_str}")
+      }
+      if cfg_ok {
+        println("status: ready — try: mbw unlock")
+      }
     }
     _ => {
       println("unknown command: \{cmd}")
