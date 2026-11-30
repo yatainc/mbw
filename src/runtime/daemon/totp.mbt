@@ -265,7 +265,6 @@ test "parse_totp_field: otpauth without secret" {
     true
   } catch {
     BadBase32(_) => false
-    _ => false
   }
   assert_eq(result, false) // should raise
 }
