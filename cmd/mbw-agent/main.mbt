@@ -182,9 +182,14 @@ async fn serve_control_connection(
       None => return
     }
     let response = @daemon.handle_agent_control(rt, line)
-    // Write response + blank line as terminator
-    let out = response + "\n\n"
-    stream.write(@utf8.encode(out)) catch {
+    // H-7 fix: length-prefixed response (empty lines in NOTE/GET
+    // content no longer truncate the response at the first \n\n)
+    let body = @utf8.encode(response)
+    let header = "\{body.length()}\n"
+    stream.write(@utf8.encode(header)) catch {
+      _ => return
+    }
+    stream.write(body) catch {
       _ => return
     }
   }

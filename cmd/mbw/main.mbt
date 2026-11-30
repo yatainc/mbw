@@ -109,16 +109,31 @@ async fn send_control(command : String) -> String? {
   stream.write(@utf8.encode(command + "\n")) catch {
     _ => return None
   }
-  // Read response until blank line (\n\n) — H-1 fix: read_until instead of
-  // byte-by-byte polling (no 200-byte truncation, no 1-syscall-per-byte).
-  let body : Bytes? = stream.read_until(b"\n\n") catch { _ => None }
-  let b = match body {
-    Some(bytes) => bytes
+  // H-7 fix: length-prefixed response (reads exactly N bytes, no
+  // truncation at internal blank lines in NOTE/GET content)
+  let header : Bytes? = stream.read_until(b"\n") catch { _ => None }
+  let hdr = match header {
+    Some(h) => h
     None => return None
   }
-  // read_until returns content WITHOUT the delimiter by default.
-  // No extra stripping needed.
-  let response = @utf8.decode(b) catch { _ => return None }
+  let hdr_str = @utf8.decode(hdr) catch { _ => return None }
+  // manual int parse (avoid strconv dependency)
+  let mut len = 0
+  let hb = @utf8.encode(hdr_str.trim())
+  if hb.length() == 0 || hb.length() > 7 {
+    return None
+  }
+  for i = 0; i < hb.length(); i = i + 1 {
+    if hb[i] < b'0' || hb[i] > b'9' {
+      return None
+    }
+    len = len * 10 + (hb[i] - b'0').to_int()
+  }
+  if len < 0 || len > 1048576 {
+    return None
+  }
+  let body = stream.read_exactly(len) catch { _ => return None }
+  let response = @utf8.decode(body) catch { _ => return None }
   Some(response)
 }
 
