@@ -59,14 +59,11 @@ fn json_get_int(j : @json.Json, key : String) -> Int32 {
 
 ///|
 async fn main {
-  // ---- 0. Start Vaultwarden ----
-  println(
-    "0. Vaultwarden on 127.0.0.1:\{VW_PORT} (must be pre-started with fixture)",
-  )
-  // Vaultwarden must already be running (start it + run vault_fixture.py first)
-  ignore(0)
+  // ---- 0. Start Vaultwarden (spawn if not running) ----
+  println("0. Vaultwarden on 127.0.0.1:\{VW_PORT}")
   let mut up = false
-  for i = 0; i < 30; i = i + 1 {
+  // Check if already running
+  for i = 0; i < 10; i = i + 1 {
     let r = run("curl", ["-s", VW_URL + "/alive"], {})
     if r.exit_code == 0 && r.stdout_text().length() > 5 {
       up = true
@@ -75,19 +72,54 @@ async fn main {
     @async.sleep(200)
   }
   if !up {
-    die("Vaultwarden did not come up")
+    println("   Vaultwarden not running — spawning...")
+    // Create test dir and data dir if missing
+    let _ = run("mkdir", ["-p", TEST_DIR + "/data"], {})
+    // Spawn Vaultwarden as a background process
+    let vw_bin = "/nix/store/qg0abny3snvc49z3z16wcki104l33q1r-vaultwarden-1.37.5/bin/vaultwarden"
+    let _vw = @process.spawn_orphan(
+      vw_bin,
+      [],
+      extra_env=Map([
+        ("DATABASE_URL", "sqlite://" + TEST_DIR + "/data/db.sqlite3"),
+        ("ROCKET_ADDRESS", "127.0.0.1"),
+        ("ROCKET_PORT", "8443"),
+        ("SIGNUPS_ALLOWED", "true"),
+        ("WEB_VAULT_ENABLED", "false"),
+      ]),
+      stdout=@process.Discard,
+      stderr=@process.Discard,
+    )
+    // Wait for it to come up
+    for i = 0; i < 30; i = i + 1 {
+      let r = run("curl", ["-s", VW_URL + "/alive"], {})
+      if r.exit_code == 0 && r.stdout_text().length() > 5 {
+        up = true
+        break
+      }
+      @async.sleep(500)
+    }
+  }
+  if !up {
+    die("Vaultwarden did not come up (spawn attempt failed)")
   }
   println("   Vaultwarden is alive")
 
   // ---- 1. Register the test account via Python ----
   // Account already registered by vault_fixture.py — just verify the fixture exists
   println("1. Account fixture (pre-registered)...")
-  let account_exists : Bool = @fs.exists(TEST_DIR + "/account.json")
+  let mut account_exists : Bool = @fs.exists(TEST_DIR + "/account.json")
   println("   [debug] checking \{TEST_DIR}/account.json -> \{account_exists}")
   if !account_exists {
-    die(
-      "account.json not found — run: python3 host/vault_fixture.py \{VW_URL}",
-    )
+    println("   Fixture not found — running vault_fixture.py...")
+    let fixture = run("python3", ["host/vault_fixture.py", VW_URL], {})
+    if fixture.exit_code != 0 {
+      die("vault_fixture.py failed")
+    }
+    account_exists = @fs.exists(TEST_DIR + "/account.json")
+    if !account_exists {
+      die("vault_fixture.py ran but account.json was not created")
+    }
   }
   println("   Account fixture present")
 

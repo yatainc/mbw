@@ -66,7 +66,11 @@ fn sshsig_signed_blob(ns : String, hashalg : String, h : Bytes) -> Bytes {
 }
 
 ///|
-async fn prepare_key(dir : String, keytype : String) -> String {
+async fn prepare_key(
+  dir : String,
+  keytype : String,
+  bits : String
+) -> String {
   let _ = @process.run(
     "rm",
     ["-rf", dir],
@@ -79,9 +83,15 @@ async fn prepare_key(dir : String, keytype : String) -> String {
     stdout=@process.Collect,
     stderr=@process.Collect,
   )
+  // ssh-keygen args: RSA uses -b, Ed25519 doesn't
+  let args : Array[String] = if keytype == "rsa" {
+    ["-t", keytype, "-b", bits, "-N", "", "-C", "mbw-verify", "-f", dir + "/key", "-q"]
+  } else {
+    ["-t", keytype, "-N", "", "-C", "mbw-verify", "-f", dir + "/key", "-q"]
+  }
   let r = @process.run(
     "ssh-keygen",
-    ["-t", keytype, "-N", "", "-C", "mbw-verify", "-f", dir + "/key", "-q"],
+    args,
     stdout=@process.Collect,
     stderr=@process.Collect,
   )
@@ -136,7 +146,7 @@ async fn main {
 
   // ---- ed25519 ----
   let ed_dir = "/tmp/mbw_sv_ed25519"
-  let ed_pub = prepare_key(ed_dir, "ed25519")
+  let ed_pub = prepare_key(ed_dir, "ed25519", "")
   let ed_priv_text = @fs.read_text(ed_dir + "/key")
   let ed_priv = @keys.parse_openssh_private(ed_priv_text) catch {
     _ => die("ed25519: failed to parse ssh-keygen private key")
@@ -165,7 +175,7 @@ async fn main {
 
   // ---- rsa (rsa-sha2-512) ----
   let rsa_dir = "/tmp/mbw_sv_rsa"
-  let rsa_pub = prepare_key(rsa_dir, "rsa")
+  let rsa_pub = prepare_key(rsa_dir, "rsa", "2048")
   let rsa_priv_text = @fs.read_text(rsa_dir + "/key")
   let rsa_priv = @keys.parse_openssh_private(rsa_priv_text) catch {
     _ => die("rsa: failed to parse ssh-keygen private key")

@@ -112,3 +112,16 @@
       };
     };
 }
+
+# Note: For a full nix build with registry deps, use:
+#   moonDeps = pkgs.stdenv.mkDerivation {
+#     pname = "mbw-moondeps";
+#     version = "0.1.0";
+#     src = pkgs.fetchgit {
+#       url = "https://github.com/moonbitstack/mooncrypt";
+#       rev = "..."; # pin to mooncrypt@0.5.2
+#       sha256 = "...";
+#     };
+#     ...
+#   };
+# For now, devShell with `moon install` is the supported approach.

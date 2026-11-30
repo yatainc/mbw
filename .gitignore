@@ -2,3 +2,5 @@ _build/
 !.mooncakes/moonbitstack/
 result
 result-*
+.mooncakes/
+.mooncakes
