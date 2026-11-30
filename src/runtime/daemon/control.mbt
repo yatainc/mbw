@@ -79,7 +79,15 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
 ///|
 /// LOCK command and the timeout checker call this.
 pub fn AgentRuntime::lock(self : AgentRuntime) -> Unit {
-  // wipe the session key first (zero the AES cipher)
+  self.clear_secret_state()
+  self.daemon.lock() // records the audit event
+}
+
+///| Clear the secret state (session, encrypted keys, sync, token).
+
+///|
+/// Called by lock() and check_timeout().
+fn AgentRuntime::clear_secret_state(self : AgentRuntime) -> Unit {
   match self.session {
     Some(s) => s.wipe()
     None => ()
@@ -88,7 +96,6 @@ pub fn AgentRuntime::lock(self : AgentRuntime) -> Unit {
   self.encrypted_keys = []
   self.sync = None
   self.token = None
-  self.daemon.lock() // records the audit event
 }
 
 ///| Check timeout and clear secrets if locked (H-3 fix).
@@ -98,18 +105,10 @@ pub fn AgentRuntime::lock(self : AgentRuntime) -> Unit {
 ///|
 /// manually watch for the locked transition.
 pub fn AgentRuntime::check_timeout(self : AgentRuntime) -> Unit {
-  let was_unlocked = self.daemon.locked == false
-  self.daemon.check_timeout()
-  if was_unlocked && self.daemon.locked {
-    // daemon.lock() was already called (audit recorded) — just clear secrets
-    match self.session {
-      Some(s) => s.wipe()
-      None => ()
-    }
-    self.session = None
-    self.encrypted_keys = []
-    self.sync = None
-    self.token = None
+  if self.daemon.check_timeout() {
+    // DaemonState::check_timeout returned true = transitioned to locked
+    // (daemon.lock() already ran and recorded the audit event)
+    self.clear_secret_state()
   }
 }
 
@@ -147,18 +146,14 @@ pub async fn handle_agent_control(
     "LIST" =>
       if rt.daemon.locked {
         "ERROR locked"
-      } else if rt.daemon.ssh_keys.length() == 0 {
+      } else if rt.encrypted_keys.length() == 0 {
         "no keys"
       } else {
-        let mut lines : String = ""
-        for key in rt.daemon.ssh_keys {
-          lines = lines +
-            key.priv_.public().fingerprint() +
-            " " +
-            key.comment +
-            "\n"
+        let lines : Array[String] = []
+        for sk in rt.encrypted_keys {
+          lines.push("\{sk.public.fingerprint()} \{sk.comment}")
         }
-        lines
+        lines.join("\n") + "\n"
       }
     "UNLOCK" => {
       let r = control_unlock(rt, rest)
@@ -191,7 +186,7 @@ fn control_status(rt : AgentRuntime) -> String {
       Some(s) => s.cipher_entries.length()
       None => 0
     }
-    "unlocked \{rt.daemon.ssh_keys.length()} keys \{items} items"
+    "unlocked \{rt.encrypted_keys.length()} keys \{items} items"
   }
 }
 
@@ -272,7 +267,7 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
     _ => return "ERROR unlock: key sealing failed"
   }
   // update runtime state
-  rt.daemon.unlock(vault_keys, result.keys)
+  rt.daemon.unlock(vault_keys)
   rt.sync = Some(sync)
   rt.token = Some(token.access_token)
   rt.encrypted_keys = enc_keys
@@ -315,7 +310,6 @@ async fn control_sync(rt : AgentRuntime) -> String {
     enc_keys.push(sk)
   }
   rt.sync = Some(sync)
-  rt.daemon.ssh_keys = result.keys
   rt.encrypted_keys = enc_keys
   "ok"
 }

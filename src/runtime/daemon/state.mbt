@@ -1,6 +1,14 @@
-///| The daemon state machine + control socket protocol (P1.11).
+///| The daemon state machine (P1.11).
 
-///| Tracks lock/unlock state, the loaded key set, and the lock timeout.
+///| Tracks lock/unlock state, the vault key hierarchy, and the lock timeout.
+
+///|
+
+///| C-3 fix: DaemonState no longer holds SSH keys (plaintext) —
+
+///| the AgentRuntime holds sealed (encrypted) keys instead.
+
+///| Dev mode keys live in AgentRuntime.store.
 
 ///|
 /// The daemon's state.
@@ -9,8 +17,6 @@ pub(all) struct DaemonState {
   mut locked : Bool
   /// The unlocked vault key hierarchy (None when locked).
   mut vault_keys : @vault.VaultKeys?
-  /// The loaded SSH key entries (empty when locked).
-  mut ssh_keys : Array[VaultKey]
   /// Milliseconds since epoch when the vault was unlocked (0 = never).
   ///| M4 fix: @env.now() returns ms, not seconds. lock_timeout is in
   ///| seconds, so we compare with lock_timeout * 1000.
@@ -28,7 +34,6 @@ pub fn DaemonState::new(lock_timeout : Int32) -> DaemonState {
   {
     locked: true,
     vault_keys: None,
-    ssh_keys: [],
     unlocked_at: 0,
     lock_timeout,
     policy: @policy.Policy::new(),
@@ -36,15 +41,15 @@ pub fn DaemonState::new(lock_timeout : Int32) -> DaemonState {
   }
 }
 
+///| Unlock: record the vault key hierarchy and set the timestamp.
+
 ///|
-/// Unlock: load the key hierarchy and SSH keys into memory.
+/// SSH keys are NOT stored here (C-3) — they live encrypted in AgentRuntime.
 pub fn DaemonState::unlock(
   self : DaemonState,
   vault_keys : @vault.VaultKeys,
-  ssh_keys : Array[VaultKey],
 ) -> Unit {
   self.vault_keys = Some(vault_keys)
-  self.ssh_keys = ssh_keys
   self.locked = false
   self.unlocked_at = @env.now().reinterpret_as_int64()
   let _ = self.audit.record("-", "unlock", "system", "ok")
@@ -54,23 +59,25 @@ pub fn DaemonState::unlock(
 /// Lock: drop references to key material (M6: GC language — cannot zero).
 pub fn DaemonState::lock(self : DaemonState) -> Unit {
   self.vault_keys = None
-  self.ssh_keys = []
   self.locked = true
   let _ = self.audit.record("-", "lock", "system", "ok")
 }
 
+///| Check if the lock timeout has expired. Returns true if this call
+
 ///|
-/// Check if the lock timeout has expired and lock if so.
-pub fn DaemonState::check_timeout(self : DaemonState) -> Unit {
+/// transitioned to locked (M-13 fix: caller uses this to clear secrets).
+pub fn DaemonState::check_timeout(self : DaemonState) -> Bool {
   if self.locked || self.lock_timeout == 0 {
-    return
+    return false
   }
   // S-1 fix: use Int64 to avoid Int32 overflow for large lock_timeouts
-  // (e.g. lock_timeout=2592000 (30 days) * 1000 = 2.592e9 > Int32 max)
   let now_ms : Int64 = @env.now().reinterpret_as_int64()
   let elapsed_ms : Int64 = now_ms - self.unlocked_at
   let timeout_ms : Int64 = self.lock_timeout.to_int64() * 1000L
   if elapsed_ms > timeout_ms {
     self.lock()
+    return true
   }
+  false
 }

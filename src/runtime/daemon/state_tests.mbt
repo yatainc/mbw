@@ -30,36 +30,30 @@ async test "daemon: initial state is locked" {
 ///|
 async test "daemon: unlock makes keys available" {
   let rt = test_runtime()
-  rt.daemon.unlock(
-    {
-      user_key: { enc_key: b"", mac_key: b"", },
-      private_key: b"",
-      org_keys: Map([]),
-    },
-    [],
-  )
+  rt.daemon.unlock({
+    user_key: { enc_key: b"", mac_key: b"", },
+    private_key: b"",
+    org_keys: Map([]),
+  })
   assert_eq(rt.daemon.locked, false)
   let resp = handle_agent_control(rt, "STATUS")
   assert_eq(resp, "unlocked 0 keys 0 items")
-  assert_eq(rt.daemon.ssh_keys.length(), 0)
+  assert_eq(rt.encrypted_keys.length(), 0)
 }
 
 ///|
 async test "daemon: lock wipes keys" {
   let rt = test_runtime()
-  rt.daemon.unlock(
-    {
-      user_key: { enc_key: b"", mac_key: b"", },
-      private_key: b"",
-      org_keys: Map([]),
-    },
-    [],
-  )
+  rt.daemon.unlock({
+    user_key: { enc_key: b"", mac_key: b"", },
+    private_key: b"",
+    org_keys: Map([]),
+  })
   assert_eq(rt.daemon.locked, false)
   AgentRuntime::lock(rt)
   assert_eq(rt.daemon.locked, true)
   assert_eq(rt.daemon.vault_keys is None, true)
-  assert_eq(rt.daemon.ssh_keys.length(), 0)
+  assert_eq(rt.encrypted_keys.length(), 0)
   assert_eq(rt.sync is None, true)
   assert_eq(rt.token is None, true)
   assert_eq(rt.session is None, true)
@@ -70,14 +64,11 @@ async test "daemon: lock wipes keys" {
 ///|
 async test "daemon: timeout locks vault" {
   let rt = test_runtime()
-  rt.daemon.unlock(
-    {
-      user_key: { enc_key: b"", mac_key: b"", },
-      private_key: b"",
-      org_keys: Map([]),
-    },
-    [],
-  )
+  rt.daemon.unlock({
+    user_key: { enc_key: b"", mac_key: b"", },
+    private_key: b"",
+    org_keys: Map([]),
+  })
   // timeout=0 means "never auto-lock", so this lock_timeout is safe
   assert_eq(rt.daemon.locked, false)
   // Simulate: unlock_at in the past → check_timeout locks
@@ -96,14 +87,11 @@ async test "daemon: LIST when locked" {
 ///|
 async test "daemon: LIST with no keys" {
   let rt = test_runtime()
-  rt.daemon.unlock(
-    {
-      user_key: { enc_key: b"", mac_key: b"", },
-      private_key: b"",
-      org_keys: Map([]),
-    },
-    [],
-  )
+  rt.daemon.unlock({
+    user_key: { enc_key: b"", mac_key: b"", },
+    private_key: b"",
+    org_keys: Map([]),
+  })
   let resp = handle_agent_control(rt, "LIST")
   assert_eq(resp, "no keys")
 }
@@ -111,14 +99,11 @@ async test "daemon: LIST with no keys" {
 ///|
 async test "daemon: LOCK via control" {
   let rt = test_runtime()
-  rt.daemon.unlock(
-    {
-      user_key: { enc_key: b"", mac_key: b"", },
-      private_key: b"",
-      org_keys: Map([]),
-    },
-    [],
-  )
+  rt.daemon.unlock({
+    user_key: { enc_key: b"", mac_key: b"", },
+    private_key: b"",
+    org_keys: Map([]),
+  })
   assert_eq(rt.daemon.locked, false)
   let resp = handle_agent_control(rt, "LOCK")
   assert_eq(resp, "ok")
