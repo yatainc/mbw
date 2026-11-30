@@ -1,5 +1,6 @@
 import {
   "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/hex",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "mbw/mbw/src/crypto/kdf",
@@ -10,6 +11,10 @@ import {
   "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/agent",
   "mbw/mbw/src/ssh/keys",
+  "moonbitstack/mooncrypt/aead/gcm",
+  "moonbitstack/mooncrypt/cipher/aes",
+  "moonbitstack/moonseed",
+  "moonbitstack/moonseed/system",
 }
 
 pkgtype(kind: "library")

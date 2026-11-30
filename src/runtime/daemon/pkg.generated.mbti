@@ -8,6 +8,7 @@ import {
   "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/agent",
   "mbw/mbw/src/ssh/keys",
+  "moonbitstack/mooncrypt/cipher/aes",
 }
 
 // Values
@@ -17,9 +18,18 @@ pub fn handle_control_command(DaemonState, String) -> String
 
 pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> LoadSshKeysResult
 
+pub fn seal_key(SessionKeys, @keys.SshPrivateKey, String) -> SealedSshKey raise SealError
+
+pub fn unseal_key(SessionKeys, SealedSshKey) -> @keys.SshPrivateKey raise SealError
+
 pub fn vault_keys_to_agent_store(Array[VaultKey]) -> @agent.AgentKeyStore
 
 // Errors
+pub suberror SealError {
+  KeyError(String)
+  AuthFailed
+  BadFormat(String)
+}
 
 // Types and methods
 pub(all) struct AgentRuntime {
@@ -50,6 +60,19 @@ pub(all) struct LoadSshKeysResult {
   keys : Array[VaultKey]
   failed : Array[(String, String)]
 }
+
+pub(all) struct SealedSshKey {
+  encrypted : Bytes
+  nonce : Bytes
+  public : @keys.SshPublicKey
+  comment : String
+}
+
+pub(all) struct SessionKeys {
+  key : @aes.Cipher
+}
+pub fn SessionKeys::generate() -> Self raise SealError
+pub fn SessionKeys::wipe(Self) -> Unit
 
 pub struct VaultKey {
   priv_ : @keys.SshPrivateKey

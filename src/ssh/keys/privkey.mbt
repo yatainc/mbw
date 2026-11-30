@@ -20,7 +20,7 @@
 
 ///|
 /// A parsed SSH private key.
-pub enum SshPrivateKey {
+pub(all) enum SshPrivateKey {
   /// `ssh-ed25519`: (seed 32B, public point A 32B). The wire form
   ///| carries seed||A as a 64-byte private half.
   Ed25519(Bytes, Bytes)

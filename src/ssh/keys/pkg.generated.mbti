@@ -35,7 +35,7 @@ pub suberror SignError {
 }
 
 // Types and methods
-pub enum SshPrivateKey {
+pub(all) enum SshPrivateKey {
   Ed25519(Bytes, Bytes)
   Rsa(Bytes, Bytes, Bytes, Bytes, Bytes)
 }
