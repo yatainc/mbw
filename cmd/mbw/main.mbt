@@ -106,31 +106,19 @@ async fn send_control(command : String) -> String? {
   let stream = @uds.uds_connect(path) catch { _ => return None }
   defer stream.close()
   // Send the command
-  let msg = @utf8.encode(command + "\n")
-  stream.write(msg) catch {
+  stream.write(@utf8.encode(command + "\n")) catch {
     _ => return None
   }
-  // Read response until blank line (\n\n) or EOF
-  let buf : Array[Byte] = []
-  let mut response : String = ""
-  let mut attempts = 0
-  while attempts < 200 {
-    let chunk = stream.read_exactly(1) catch { _ => break }
-    buf.push(chunk[0])
-    // Check for terminator: \n\n
-    if buf.length() >= 2 &&
-      buf[buf.length() - 1] == b'\n' &&
-      buf[buf.length() - 2] == b'\n' {
-      break
-    }
-    attempts = attempts + 1
+  // Read response until blank line (\n\n) — H-1 fix: read_until instead of
+  // byte-by-byte polling (no 200-byte truncation, no 1-syscall-per-byte).
+  let body : Bytes? = stream.read_until(b"\n\n") catch { _ => None }
+  let b = match body {
+    Some(bytes) => bytes
+    None => return None
   }
-  // Decode the buffer
-  let b = Bytes::from_array(buf)
-  // Strip the trailing \n\n
-  let len = b.length()
-  let end = if len >= 2 { len - 2 } else { len }
-  response = @utf8.decode(b[0:end]) catch { _ => "" }
+  // read_until returns content WITHOUT the delimiter by default.
+  // No extra stripping needed.
+  let response = @utf8.decode(b) catch { _ => return None }
   Some(response)
 }
 

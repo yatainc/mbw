@@ -4,7 +4,6 @@ import {
   "moonbitlang/core/env",
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
-  "moonbitlang/core/async/raw_fd",
   "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/ssh/uds",
 }
@@ -15,7 +14,6 @@ options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
-    "moonbitlang/core/async/raw_fd",
   ],
 )
 

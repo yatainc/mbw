@@ -55,22 +55,20 @@ async fn read_frame(stream : @raw_fd.RawFdStream) -> Bytes? {
 ///|
 /// Read one line from the stream (for control protocol).
 async fn read_line(stream : @raw_fd.RawFdStream) -> String? {
-  let buf : Array[Byte] = []
-  let mut byte = stream.read_exactly(1) catch { _ => return None }
-  let mut count : Int32 = 0
-  while count < 65536 {
-    if byte[0] == b'\n' {
-      let b = Bytes::from_array(buf)
-      let s : String = @utf8.decode(b) catch { _ => return None }
-      return Some(s)
-    }
-    if byte[0] != b'\r' {
-      buf.push(byte[0])
-    }
-    byte = stream.read_exactly(1) catch { _ => return None }
-    count = count + 1
+  let body : Bytes? = stream.read_until(b"\n") catch { _ => None }
+  let b = match body {
+    Some(bytes) => bytes
+    None => return None
   }
-  None
+  if b.length() > 65536 {
+    return None
+  }
+  let mut end = b.length()
+  while end > 0 && (b[end - 1] == b'\n' || b[end - 1] == b'\r') {
+    end = end - 1
+  }
+  let s : String = @utf8.decode(b[0:end]) catch { _ => return None }
+  Some(s)
 }
 
 ///|
