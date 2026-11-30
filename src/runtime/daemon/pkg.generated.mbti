@@ -41,6 +41,7 @@ pub(all) struct AgentRuntime {
   config : @config.Config
   mut running : Bool
   mut unlocking : Bool
+  dev_mode : Bool
 }
 pub fn AgentRuntime::check_timeout(Self) -> Unit
 pub fn AgentRuntime::lock(Self) -> Unit

@@ -60,6 +60,10 @@ pub(all) struct AgentRuntime {
   /// LOCK during UNLOCK returns an error instead of silently being
   /// overridden by the UNLOCK completing afterwards.
   mut unlocking : Bool
+  /// M-8 fix: explicit dev mode (--key files, no vault).
+  /// LIST/STATUS/SSH dispatch check this instead of guessing from
+  /// encrypted_keys.length() (which is 0 for a vault with 0 SSH keys).
+  mut dev_mode : Bool
 }
 
 ///|
@@ -74,6 +78,7 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
     config,
     running: true,
     unlocking: false,
+    dev_mode: false,
   }
 }
 
@@ -154,6 +159,17 @@ pub async fn handle_agent_control(
     "LIST" =>
       if rt.daemon.locked {
         "ERROR locked"
+      } else if rt.dev_mode {
+        // M-8: dev mode — keys from the plaintext store
+        if rt.store.entries.length() == 0 {
+          "no keys"
+        } else {
+          let lines : Array[String] = []
+          for entry in rt.store.entries {
+            lines.push("\{entry.key.public().fingerprint()} \{entry.comment}")
+          }
+          lines.join("\n") + "\n"
+        }
       } else if rt.encrypted_keys.length() == 0 {
         "no keys"
       } else {
@@ -188,7 +204,11 @@ fn control_status(rt : AgentRuntime) -> String {
       Some(s) => s.cipher_entries.length()
       None => 0
     }
-    "unlocked \{rt.encrypted_keys.length()} keys \{items} items"
+    if rt.dev_mode {
+      "unlocked \{rt.store.entries.length()} dev keys"
+    } else {
+      "unlocked \{rt.encrypted_keys.length()} keys \{items} items"
+    }
   }
 }
 

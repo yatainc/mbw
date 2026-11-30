@@ -185,7 +185,6 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
     },
     organizations: [],
   }
-  let profile = profile
   match field(profile_j, ["Organizations", "organizations"]) {
     Some(orgs) =>
       if orgs is Array(arr) {

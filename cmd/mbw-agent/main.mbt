@@ -95,11 +95,12 @@ async fn serve_ssh_connection(
     // Dispatch: sealed keys path (vault mode) or plaintext path (dev mode)
     // M-10/H-8: vault mode goes through daemon's handle_agent_request
     // (policy check + audit + sealed key unseal all in one place)
-    let response : @msg.AgentResponse = if rt.encrypted_keys.length() > 0 {
-      @daemon.handle_agent_request(rt, body)
-    } else {
-      // Dev mode: plaintext keys from files (no vault)
+    let response : @msg.AgentResponse = if rt.dev_mode {
+      // Dev mode: plaintext keys from --key files (no vault)
       @agent.handle_request(rt.store, body)
+    } else {
+      // Vault mode: sealed SSH keys (policy + audit + in-memory encryption)
+      @daemon.handle_agent_request(rt, body)
     }
     let frame = @msg.encode_response(response)
     stream.write(frame) catch {
@@ -283,6 +284,7 @@ async fn main {
       return
     }
     // Dev mode: treat as unlocked (no vault, but keys loaded)
+    rt.dev_mode = true
     rt.daemon.locked = false
     println(
       "mbw-agent: \{rt.store.entries.length()} dev key(s) on \{ssh_socket}",
