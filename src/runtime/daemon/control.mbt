@@ -123,10 +123,10 @@ pub async fn handle_agent_control(
   command : String,
 ) -> String {
   let b = @utf8.encode(command)
-  // trim trailing whitespace/newline
+  // H-9 fix: trim only newlines (NOT spaces — passwords may have
+  // trailing spaces that are part of the credential)
   let mut end = b.length()
-  while end > 0 &&
-        (b[end - 1] == b'\n' || b[end - 1] == b'\r' || b[end - 1] == b' ') {
+  while end > 0 && (b[end - 1] == b'\n' || b[end - 1] == b'\r') {
     end = end - 1
   }
   let line : String = @utf8.decode(b[0:end]) catch {
