@@ -216,6 +216,12 @@ async fn cli_main() -> Int32 {
         Some(p) => p
         None => return fail_with("MBW_PASSWORD not set")
       }
+      // Auto-spawn the agent if not running
+      if !agent_running() {
+        if !ensure_agent() {
+          return fail_with("agent not running and auto-spawn failed")
+        }
+      }
       match send_control("UNLOCK \{password}") {
         Some("ok") => {
           println("unlocked")
@@ -344,4 +350,60 @@ async fn cli_main() -> Int32 {
       1
     }
   }
+}
+
+///| Auto-spawn mbw-agent if not running (rbw-style UX).
+
+///|
+/// Returns true if the agent is (now) running.
+async fn ensure_agent() -> Bool {
+  if agent_running() {
+    return true
+  }
+  // Find the agent binary
+  let agent_path : String? = match @env.get_env_var("MBW_AGENT") {
+    Some(p) => if @fs.exists(p) { Some(p) } else { None }
+    None => {
+      // Look in common locations
+      let home = match @env.get_env_var("HOME") {
+        Some(h) => h
+        None => "."
+      }
+      let candidates : Array[String] = [
+        home + "/.local/bin/mbw-agent",
+        "/usr/local/bin/mbw-agent",
+        "./_build/native/debug/build/cmd/mbw-agent/mbw-agent.exe",
+      ]
+      let mut found : String? = None
+      for c in candidates {
+        if @fs.exists(c) {
+          found = Some(c)
+          break
+        }
+      }
+      found
+    }
+  }
+  let path = match agent_path {
+    Some(p) => p
+    None => return false
+  }
+  // spawn the agent
+  // Spawn the agent (detached, orphan)
+  let _agent = @process.spawn_orphan(
+    path,
+    [],
+    stdout=@process.Collect,
+    stderr=@process.Collect,
+  ) catch {
+    _ => return false
+  }
+  // Wait for the agent to come up
+  for i = 0; i < 30; i = i + 1 {
+    if agent_running() {
+      return true
+    }
+    @async.sleep(100)
+  }
+  false
 }

@@ -189,7 +189,7 @@ pub async fn handle_agent_control(
       rt.running = false
       "ok"
     }
-    "TOTP" => "ERROR not implemented"
+    "TOTP" => control_totp(rt, rest)
     _ => "ERROR unknown command: \{cmd}"
   }
 }
@@ -634,4 +634,49 @@ fn sign_with_policy_and_seal(
     }
   }
   @msg.Failure
+}
+
+///|
+/// TOTP: get the current TOTP code for a named item.
+fn control_totp(rt : AgentRuntime, name : String) -> String {
+  if rt.daemon.locked {
+    return "ERROR locked"
+  }
+  let sync = match rt.sync {
+    Some(s) => s
+    None => return "ERROR no sync data"
+  }
+  let vault_keys = match rt.daemon.vault_keys {
+    Some(vk) => vk
+    None => return "ERROR no vault keys"
+  }
+  for entry in sync.cipher_entries {
+    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
+    let display_name = match plain_name {
+      Some(p) => p
+      None => entry.name
+    }
+    if display_name == name || entry.name == name {
+      // decrypt the TOTP secret
+      let totp_secret = decrypt_cipher_field(
+        vault_keys,
+        entry,
+        entry.login_totp,
+      )
+      let secret_str = match totp_secret {
+        Some(s) => s
+        None => return "ERROR no TOTP secret for: \{name}"
+      }
+      // decode base32 → totp
+      let secret = base32_decode(secret_str) catch {
+        _ => return "ERROR invalid TOTP secret (not base32)"
+      }
+      // current unix time (seconds)
+      let now_ms = @env.now()
+      let now_s = now_ms / 1000UL
+      let code = totp(secret, now_s)
+      return code
+    }
+  }
+  "ERROR item not found: \{name}"
 }

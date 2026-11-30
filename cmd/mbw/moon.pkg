@@ -6,6 +6,7 @@ import {
   "moonbitlang/core/async/fs",
   "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/ssh/uds",
+  "moonbitlang/core/async/process",
 }
 
 pkgtype(kind: "executable")
@@ -14,6 +15,7 @@ options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/process",
   ],
 )
 
