@@ -23,9 +23,13 @@ pub fn hotp(Bytes, UInt64, Int32) -> String
 
 pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> LoadSshKeysResult
 
+pub fn parse_totp_field(String) -> TotpParams raise TotpError
+
 pub fn seal_key(SessionKeys, @keys.SshPrivateKey, String) -> SealedSshKey raise SealError
 
 pub fn totp(Bytes, UInt64) -> String
+
+pub fn totp_with_period(Bytes, UInt64, UInt64) -> String
 
 pub fn unseal_key(SessionKeys, SealedSshKey) -> @keys.SshPrivateKey raise SealError
 
@@ -84,11 +88,17 @@ pub(all) struct SealedSshKey {
   comment : String
 }
 
-pub(all) struct SessionKeys {
+pub struct SessionKeys {
   key : @aes.Cipher
 }
 pub fn SessionKeys::generate() -> Self raise SealError
 pub fn SessionKeys::wipe(Self) -> Unit
+
+pub struct TotpParams {
+  secret : Bytes
+  digits : Int32
+  period : UInt64
+}
 
 pub struct VaultKey {
   priv_ : @keys.SshPrivateKey

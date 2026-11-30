@@ -34,10 +34,11 @@ fn usage() -> Unit {
 
 ///|
 fn be_u32(b : Bytes) -> Int32 {
+  // L-R3-10: Byte.to_uint() returns 0..255, masks are redundant
   ((b[0].to_uint() << 24) |
-  ((b[1].to_uint() << 16) & 0xFF0000U) |
-  ((b[2].to_uint() << 8) & 0xFF00U) |
-  (b[3].to_uint() & 0xFFU)).reinterpret_as_int()
+  (b[1].to_uint() << 16) |
+  (b[2].to_uint() << 8) |
+  b[3].to_uint()).reinterpret_as_int()
 }
 
 ///|
@@ -176,7 +177,14 @@ fn parse_args(
           keys.push(value)
           i = i + 1
         }
-      _ => ()
+      // L-R3-17: fail-fast on unknown arguments (prevents silent
+      // misconfiguration — the e2e flag rename went unnoticed for
+      // this exact reason)
+      _ => {
+        println("error: unknown argument: \{args[i]}")
+        usage()
+        @env.exit(2)
+      }
     }
     i = i + 1
   }
@@ -285,11 +293,11 @@ async fn main {
   }
   let ssh_socket = match ssh_socket_arg {
     Some(p) => p
-    None => home + "/.config/mbw/agent.sock"
+    None => @config.default_ssh_socket_path(home)
   }
   let control_socket = match control_socket_arg {
     Some(p) => p
-    None => home + "/.config/mbw/control.sock"
+    None => @config.default_control_socket_path(home)
   }
 
   // Create the runtime
@@ -352,8 +360,8 @@ async fn main {
 
   // Shared flag for the loop
 
-  // Task group: two serve loops run concurrently
-  let result : Bool = try {
+  // L-R3-11: no intermediate Bool + ignore
+  try
     @async.with_task_group() <| group => {
       // Task 1: SSH agent socket
       group.spawn_bg(no_wait=true, allow_failure=true) <| () => {
@@ -387,11 +395,9 @@ async fn main {
         @daemon.AgentRuntime::check_timeout(rt)
       }
     }
-    true
-  } catch {
-    _ => false
+  catch {
+    _ => ()
   }
-  ignore(result)
 
   // Cleanup
   ssh_server.close()

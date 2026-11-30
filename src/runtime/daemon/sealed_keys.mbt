@@ -58,7 +58,12 @@ pub suberror SealError {
 
 ///|
 /// The session key material for in-memory encryption.
-pub(all) struct SessionKeys {
+
+///| L-R3-13: pub (not pub(all)) — the key field is package-private so
+
+///|
+/// seal/unseal/wipe are the only access paths (enforces H-3/M-10 discipline).
+pub struct SessionKeys {
   /// 32-byte AES-256 key.
   key : @aes.Cipher
 }
@@ -142,7 +147,10 @@ fn deserialize_private(data : Bytes) -> @keys.SshPrivateKey raise SealError {
       pub_.push(data[i])
     }
     Ed25519(Bytes::from_array(seed), Bytes::from_array(pub_))
-  } else if data[0] == b'r' && data[1] == b's' && data[2] == b'a' {
+  } else if data.length() >= 3 &&
+    data[0] == b'r' &&
+    data[1] == b's' &&
+    data[2] == b'a' {
     // RSA
     let mut pos = 3
     let read_component = () => {

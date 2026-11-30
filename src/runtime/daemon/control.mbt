@@ -498,14 +498,8 @@ fn format_warnings(failed : Array[(String, String)]) -> String {
     for (id, reason) in failed {
       parts.push("warning: \{id}: \{reason}")
     }
-    let mut out : String = ""
-    for i = 0; i < parts.length(); i = i + 1 {
-      if i > 0 {
-        out = out + "\n"
-      }
-      out = out + parts[i]
-    }
-    out
+    // L-R3-5: join instead of manual O(n²) concatenation
+    parts.join("\n")
   }
 }
 
@@ -519,18 +513,18 @@ pub fn handle_agent_request(
   rt : AgentRuntime,
   body : Bytes,
 ) -> @msg.AgentResponse {
-  let req : @msg.AgentRequest? = Some(@msg.parse_request(body)) catch {
-    _ => None
+  // L-R3-6: early return instead of Option + match unwrapping
+  let req : @msg.AgentRequest = @msg.parse_request(body) catch {
+    _ => return @msg.Failure
   }
   match req {
-    Some(@msg.RequestIdentities) => {
+    RequestIdentities => {
       // audit: list operation
       let _ = rt.daemon.audit.record("-", "list", "auto", "ok")
       @msg.IdentitiesAnswer(encrypted_identities(rt))
     }
-    Some(@msg.SignRequest(key_blob, data, flags)) =>
+    SignRequest(key_blob, data, flags) =>
       sign_with_policy_and_seal(rt, key_blob, data, flags)
-    _ => @msg.Failure
   }
 }
 
@@ -612,46 +606,30 @@ fn sign_with_policy_and_seal(
 ///|
 /// TOTP: get the current TOTP code for a named item.
 fn control_totp(rt : AgentRuntime, name : String) -> String {
-  if rt.daemon.locked {
-    return "ERROR locked"
+  // M-R3-2: use shared guards + find_cipher
+  let (sync, vault_keys) = match unlocked_context(rt) {
+    Ok(v) => v
+    Err(msg) => return msg
   }
-  let sync = match rt.sync {
+  let entry = match find_cipher(sync, vault_keys, name) {
+    Some(e) => e
+    None => return "ERROR item not found: \{name}"
+  }
+  // decrypt the TOTP secret
+  let totp_secret = decrypt_cipher_field(vault_keys, entry, entry.login_totp)
+  let secret_str = match totp_secret {
     Some(s) => s
-    None => return "ERROR no sync data"
+    None => return "ERROR no TOTP secret for: \{name}"
   }
-  let vault_keys = match rt.daemon.vault_keys {
-    Some(vk) => vk
-    None => return "ERROR no vault keys"
+  // H-R3-3: parse as raw base32 or otpauth:// URI
+  let params = parse_totp_field(secret_str) catch {
+    _ => return "ERROR invalid TOTP secret"
   }
-  for entry in sync.cipher_entries {
-    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
-    let display_name = match plain_name {
-      Some(p) => p
-      None => entry.name
-    }
-    if display_name == name || entry.name == name {
-      // decrypt the TOTP secret
-      let totp_secret = decrypt_cipher_field(
-        vault_keys,
-        entry,
-        entry.login_totp,
-      )
-      let secret_str = match totp_secret {
-        Some(s) => s
-        None => return "ERROR no TOTP secret for: \{name}"
-      }
-      // decode base32 → totp
-      let secret = base32_decode(secret_str) catch {
-        _ => return "ERROR invalid TOTP secret (not base32)"
-      }
-      // current unix time (seconds)
-      let now_ms = @env.now()
-      let now_s = now_ms / 1000UL
-      let code = totp(secret, now_s)
-      return code
-    }
-  }
-  "ERROR item not found: \{name}"
+  // current unix time (seconds)
+  let now_ms = @env.now()
+  let now_s = now_ms / 1000UL
+  let code = totp_with_period(params.secret, now_s, params.period)
+  code
 }
 
 ///| M-R3-2: Find a cipher by name (decrypted or raw). Shared by

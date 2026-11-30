@@ -166,3 +166,18 @@ pub async fn read_password(
 ///| C stub: read a line from stdin (returns byte count, 0 on EOF).
 
 ///| Simple synchronous read for CLI password input.
+
+///| M-R3-6: single source of truth for socket paths.
+
+///| socket_path in the config is the SSH agent socket.
+
+///|
+/// control socket is derived (same directory, .control suffix).
+pub fn default_ssh_socket_path(home : String) -> String {
+  home + "/.config/mbw/agent.sock"
+}
+
+///|
+pub fn default_control_socket_path(home : String) -> String {
+  home + "/.config/mbw/control.sock"
+}

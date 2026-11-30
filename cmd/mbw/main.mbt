@@ -10,9 +10,7 @@
 
 ///|   status        show agent + vault status
 
-///|   list          list vault items
-
-///|   search        search items by name
+///|   list          list SSH key fingerprints (alias: keys)
 
 ///|   get <name>    show item info
 
@@ -51,8 +49,8 @@ fn usage() -> Unit {
   println("  unlock          unlock the vault (agent or one-shot)")
   println("  lock            lock the vault")
   println("  status          show agent and vault status")
-  println("  list            list vault items")
-  println("  search <term>   search items by name")
+  println("  list            list SSH key fingerprints (alias: keys)")
+
   println("  get <name>      show item details")
   println("  password <name> print the item's password")
   println("  username <name> print the item's username")
@@ -86,7 +84,7 @@ fn control_socket_path() -> String {
     Some(h) => h
     None => "."
   }
-  home + "/.config/mbw/control.sock"
+  @config.default_control_socket_path(home)
 }
 
 ///|
@@ -142,9 +140,6 @@ async fn send_control(command : String) -> String? {
 
 ///|
 /// and the caller falls back to one-shot mode.
-async fn agent_command(command : String) -> String? {
-  send_control(command)
-}
 
 ///|
 /// Check if the agent is running.
@@ -339,7 +334,7 @@ async fn cli_main() -> Int32 {
         None => 1
       }
     "preflight" => {
-      let running = send_control("PING") is Some("pong")
+      let running = agent_running()
       let cfg = load_config()
       println("agent: \{if running { "running" } else { "not running" }}")
       println("config: \{if cfg is Some(_) { "ok" } else { "error" }}")
