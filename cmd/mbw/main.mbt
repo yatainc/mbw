@@ -104,8 +104,14 @@ async fn send_control(command : String) -> String? {
   let path = control_socket_path()
   let stream = @uds.uds_connect(path) catch { _ => return None }
   defer stream.close()
-  // Send the command
-  stream.write(@utf8.encode(command + "\n")) catch {
+  // M-R3-8: length-prefixed request (supports passwords/names
+  // containing newlines)
+  let body = @utf8.encode(command)
+  let header = "\{body.length()}\n"
+  stream.write(@utf8.encode(header)) catch {
+    _ => return None
+  }
+  stream.write(body) catch {
     _ => return None
   }
   // H-7 fix: length-prefixed response (reads exactly N bytes, no

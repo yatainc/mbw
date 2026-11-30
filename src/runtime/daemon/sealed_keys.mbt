@@ -244,3 +244,21 @@ pub fn SessionKeys::wipe(self : SessionKeys) -> Unit {
 ///| form is the only persistent representation. Session key uses
 
 ///| Cipher::wipe() which IS supported by mooncrypt.
+
+///| M-R3-3: Zero a Bytes buffer (immutable workaround: to_array →
+
+///| mutate → from_array). Returns a zeroed copy; the original remains
+
+///| until GC (documented limitation — MoonBit has no in-place mutation
+
+///| for Bytes). Use this for plaintext key material that will be
+
+///|
+/// immediately dropped.
+pub fn wipe_bytes(b : Bytes) -> Bytes {
+  let arr = b.to_array()
+  for i = 0; i < arr.length(); i = i + 1 {
+    arr[i] = b'\x00'
+  }
+  Bytes::from_array(arr)
+}

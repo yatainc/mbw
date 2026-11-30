@@ -125,7 +125,8 @@ async fn serve_control_connection(
   let stream = @raw_fd.RawFdStream::RawFdStream(fd) catch { _ => return }
   defer stream.close()
   while rt.running {
-    let line = match read_line(stream) {
+    // M-R3-8: length-prefixed request (same as response side)
+    let line = match read_request(stream) {
       Some(s) => s
       None => return
     }
@@ -405,4 +406,34 @@ async fn main {
   @uds.uds_remove(ssh_socket)
   @uds.uds_remove(control_socket)
   println("mbw-agent: stopped")
+}
+
+///| M-R3-8: Read a length-prefixed request from the stream.
+
+///|
+/// Format: <decimal_length>\n<command_bytes>
+async fn read_request(stream : @raw_fd.RawFdStream) -> String? {
+  let header : Bytes? = stream.read_until(b"\n") catch { _ => None }
+  let hdr = match header {
+    Some(h) => h
+    None => return None
+  }
+  let hdr_str = @utf8.decode(hdr) catch { _ => return None }
+  let hb = @utf8.encode(hdr_str.trim())
+  if hb.length() == 0 || hb.length() > 7 {
+    return None
+  }
+  let mut len = 0
+  for i = 0; i < hb.length(); i = i + 1 {
+    if hb[i] < b'0' || hb[i] > b'9' {
+      return None
+    }
+    len = len * 10 + (hb[i] - b'0').to_int()
+  }
+  if len < 0 || len > 1048576 {
+    return None
+  }
+  let body = stream.read_exactly(len) catch { _ => return None }
+  let s : String? = Some(@utf8.decode(body)) catch { _ => None }
+  s
 }
