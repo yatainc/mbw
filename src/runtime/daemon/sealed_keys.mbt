@@ -39,6 +39,8 @@ pub(all) struct SealedSshKey {
   nonce : Bytes
   /// The public key (for fingerprinting — not sensitive).
   public : @keys.SshPublicKey
+  /// Cached public key blob (L-12: avoid recompute per request).
+  blob : Bytes
   /// Key comment.
   comment : String
 }
@@ -190,7 +192,14 @@ pub fn seal_key(
     _ => raise KeyError("cannot create GCM")
   }
   let ct = gcm.seal(nonce~, plain~)
-  { encrypted: ct, nonce, public: key.public(), comment, }
+  let public_key = key.public()
+  {
+    encrypted: ct,
+    nonce,
+    public: public_key,
+    blob: public_key.to_blob(),
+    comment,
+  }
 }
 
 ///| Unseal a private key (decrypt + parse).

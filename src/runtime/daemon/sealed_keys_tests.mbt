@@ -108,3 +108,52 @@ test "SessionKeys::wipe" {
   // Wipe should not crash
   session.wipe()
 }
+
+///|
+test "seal/unseal RSA roundtrip" {
+  // L-10: RSA path was untested (only Ed25519 had roundtrip tests)
+  let mk = (n : Int32) => {
+    @moonseed.bytes(n, @system.source) catch {
+      _ => fail("random bytes failed")
+    }
+  }
+  let key : @keys.SshPrivateKey = Rsa(mk(64), mk(3), mk(64), mk(32), mk(32))
+  let session = SessionKeys::generate() catch {
+    _ => fail("session generation failed")
+  }
+  let sk = seal_key(session, key, "rsa-test") catch { _ => fail("seal failed") }
+  let recovered = unseal_key(session, sk) catch { _ => fail("unseal failed") }
+  match recovered {
+    Rsa(n, e, d, p, q) => {
+      assert_eq(n.length(), 64)
+      assert_eq(e.length(), 3)
+      assert_eq(d.length(), 64)
+      assert_eq(p.length(), 32)
+      assert_eq(q.length(), 32)
+    }
+    _ => fail("wrong key type after unseal (expected Rsa)")
+  }
+}
+
+///|
+test "deserialize_private rejects garbage" {
+  // L-10: BadFormat branches were untested
+  let bad_inputs : Array[Bytes] = [
+    b"",
+    b"x",
+    b"ed" + Bytes::make(65, b'\x00'),
+    b"rsa\xff\xff\xff\xff",
+  ]
+  for bad in bad_inputs {
+    let result : Bool = try {
+      let _ = deserialize_private(bad)
+      true // accepted (should not happen for garbage)
+    } catch {
+      BadFormat(_) => false // correctly rejected
+      _ => false
+    }
+    if result {
+      fail("accepted malformed input")
+    }
+  }
+}

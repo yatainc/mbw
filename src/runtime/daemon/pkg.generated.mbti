@@ -68,6 +68,7 @@ pub(all) struct SealedSshKey {
   encrypted : Bytes
   nonce : Bytes
   public : @keys.SshPublicKey
+  blob : Bytes
   comment : String
 }
 

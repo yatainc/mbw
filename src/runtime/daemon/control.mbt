@@ -546,7 +546,7 @@ pub fn handle_agent_request(
 fn encrypted_identities(rt : AgentRuntime) -> Array[(Bytes, String)] {
   let out : Array[(Bytes, String)] = []
   for sk in rt.encrypted_keys {
-    out.push((sk.public.to_blob(), sk.comment))
+    out.push((sk.blob, sk.comment))
   }
   out
 }
@@ -566,7 +566,7 @@ fn sign_with_policy_and_seal(
     None => return @msg.Failure
   }
   for sk in rt.encrypted_keys {
-    if sk.public.to_blob() == key_blob {
+    if sk.blob == key_blob {
       let fp = sk.public.fingerprint()
       // H-8: policy check before unsealing
       match rt.daemon.policy.check(fp, @policy.Sign) {
