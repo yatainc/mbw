@@ -521,3 +521,103 @@ fn format_warnings(failed : Array[(String, String)]) -> String {
     out
   }
 }
+
+///| Handle an SSH agent protocol request using sealed keys (M-10 fix:
+
+///| moved from cmd layer to daemon — enforces the "unseal → sign →
+
+///|
+/// discard" invariant and wires policy/audit into the sign path H-8).
+pub fn handle_agent_request(
+  rt : AgentRuntime,
+  body : Bytes,
+) -> @msg.AgentResponse {
+  let req : @msg.AgentRequest? = Some(@msg.parse_request(body)) catch {
+    _ => None
+  }
+  match req {
+    Some(@msg.RequestIdentities) => {
+      // audit: list operation
+      let _ = rt.daemon.audit.record("-", "list", "auto", "ok")
+      @msg.IdentitiesAnswer(encrypted_identities(rt))
+    }
+    Some(@msg.SignRequest(key_blob, data, flags)) =>
+      sign_with_policy_and_seal(rt, key_blob, data, flags)
+    _ => @msg.Failure
+  }
+}
+
+///|
+/// Identities from sealed keys (public key + comment — not sensitive).
+fn encrypted_identities(rt : AgentRuntime) -> Array[(Bytes, String)] {
+  let out : Array[(Bytes, String)] = []
+  for sk in rt.encrypted_keys {
+    out.push((sk.public.to_blob(), sk.comment))
+  }
+  out
+}
+
+///| Sign with policy check + audit record + sealed key unseal.
+
+///|
+/// The unsealed plaintext key exists only in this function's scope.
+fn sign_with_policy_and_seal(
+  rt : AgentRuntime,
+  key_blob : Bytes,
+  data : Bytes,
+  flags : UInt32,
+) -> @msg.AgentResponse {
+  let session = match rt.session {
+    Some(s) => s
+    None => return @msg.Failure
+  }
+  for sk in rt.encrypted_keys {
+    if sk.public.to_blob() == key_blob {
+      let fp = sk.public.fingerprint()
+      // H-8: policy check before unsealing
+      match rt.daemon.policy.check(fp, @policy.Sign) {
+        AutoApprove => {
+          // unseal (plaintext exists only here)
+          let key = unseal_key(session, sk) catch {
+            _ => {
+              let _ = rt.daemon.audit.record(
+                fp, "sign", "auto", "unseal-failed",
+              )
+              return @msg.Failure
+            }
+          }
+          // sign
+          let sig : Bytes = match key {
+            @keys.Ed25519(seed, _a) =>
+              @keys.sign_ed25519(seed, data) catch {
+                _ => {
+                  let _ = rt.daemon.audit.record(
+                    fp, "sign", "auto", "sign-failed",
+                  )
+                  return @msg.Failure
+                }
+              }
+            @keys.Rsa(n, e, d, _p, _q) =>
+              @keys.sign_rsa(n, e, d, data, flags) catch {
+                _ => {
+                  let _ = rt.daemon.audit.record(
+                    fp, "sign", "auto", "sign-failed",
+                  )
+                  return @msg.Failure
+                }
+              }
+          }
+          // H-8: audit the successful sign
+          let _ = rt.daemon.audit.record(fp, "sign", "auto", "ok")
+          return @msg.SignResponse(sig)
+        }
+        RequireApproval(_) => {
+          // H-8: audit the denied sign
+          let _ = rt.daemon.audit.record(fp, "sign", "pending", "denied")
+          return @msg.Failure
+        }
+      }
+    }
+  }
+  @msg.Failure
+}

@@ -11,6 +11,7 @@ import {
   "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/agent",
+  "mbw/mbw/src/ssh/msg",
   "mbw/mbw/src/ssh/keys",
   "moonbitstack/mooncrypt/aead/gcm",
   "moonbitstack/mooncrypt/cipher/aes",

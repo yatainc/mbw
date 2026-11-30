@@ -72,60 +72,8 @@ async fn read_line(stream : @raw_fd.RawFdStream) -> String? {
 }
 
 ///|
-/// Serve one SSH agent connection.
-
-///| Sign with a sealed key: unseal → sign → discard (plaintext exists
-
-///|
-/// only in this function's scope — microsecond window).
-fn sign_with_encrypted_key(
-  rt : @daemon.AgentRuntime,
-  key_blob : Bytes,
-  data : Bytes,
-  flags : UInt32,
-) -> @msg.AgentResponse {
-  let session = match rt.session {
-    Some(s) => s
-    None => return @msg.AgentResponse::Failure
-  }
-  for sk in rt.encrypted_keys {
-    if sk.public.to_blob() == key_blob {
-      // unseal (plaintext exists only here)
-      let key = @daemon.unseal_key(session, sk) catch {
-        _ => return @msg.AgentResponse::Failure
-      }
-      // sign
-      let sig : Bytes = match key {
-        @keys.Ed25519(seed, _a) =>
-          @keys.sign_ed25519(seed, data) catch {
-            _ => return @msg.AgentResponse::Failure
-          }
-        @keys.Rsa(n, e, d, _p, _q) =>
-          @keys.sign_rsa(n, e, d, data, flags) catch {
-            _ => return @msg.AgentResponse::Failure
-          }
-      }
-      return @msg.AgentResponse::SignResponse(sig)
-    }
-  }
-  @msg.AgentResponse::Failure
-}
-
-///|
-/// Identities from sealed keys (public key + comment — not sensitive).
-fn encrypted_identities(rt : @daemon.AgentRuntime) -> Array[(Bytes, String)] {
-  let out : Array[(Bytes, String)] = []
-  for sk in rt.encrypted_keys {
-    out.push((sk.public.to_blob(), sk.comment))
-  }
-  out
-}
-
-///|
 async fn serve_ssh_connection(
   rt : @daemon.AgentRuntime,
-  policy : @policy.Policy,
-  audit_log : @policy.AuditLog,
   fd : @types.Fd,
 ) -> Unit {
   let stream = @raw_fd.RawFdStream::RawFdStream(fd) catch { _ => return }
@@ -145,18 +93,10 @@ async fn serve_ssh_connection(
       continue
     }
     // Dispatch: sealed keys path (vault mode) or plaintext path (dev mode)
+    // M-10/H-8: vault mode goes through daemon's handle_agent_request
+    // (policy check + audit + sealed key unseal all in one place)
     let response : @msg.AgentResponse = if rt.encrypted_keys.length() > 0 {
-      // Vault mode: sealed SSH keys (Phase D — encrypted in memory)
-      let req : @msg.AgentRequest? = Some(@msg.parse_request(body)) catch {
-        _ => None
-      }
-      match req {
-        Some(@msg.RequestIdentities) =>
-          @msg.AgentResponse::IdentitiesAnswer(encrypted_identities(rt))
-        Some(@msg.SignRequest(key_blob, data, flags)) =>
-          sign_with_encrypted_key(rt, key_blob, data, flags)
-        _ => @msg.AgentResponse::Failure
-      }
+      @daemon.handle_agent_request(rt, body)
     } else {
       // Dev mode: plaintext keys from files (no vault)
       @agent.handle_request(rt.store, body)
@@ -389,10 +329,9 @@ async fn main {
   }
 
   // Policy for SSH signing
-  let policy = @policy.Policy::new()
-  policy.allow("*", "list")
-  policy.allow("*", "sign")
-  let audit_log = @policy.AuditLog::new()
+  // H-8: policy lives on rt.daemon (single source of truth)
+  rt.daemon.policy.allow("*", "list")
+  rt.daemon.policy.allow("*", "sign")
 
   // Main loop: serve both sockets + timeout checker
   let interval : Int32 = cfg.accept_interval_ms
@@ -408,7 +347,7 @@ async fn main {
           match ssh_server.try_accept() {
             Some(conn) =>
               group.spawn_bg(no_wait=true, allow_failure=true) <| () => {
-                serve_ssh_connection(rt, policy, audit_log, conn)
+                serve_ssh_connection(rt, conn)
               }
             None => @async.sleep(interval)
           }

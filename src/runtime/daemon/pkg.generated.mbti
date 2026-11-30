@@ -8,11 +8,14 @@ import {
   "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/agent",
   "mbw/mbw/src/ssh/keys",
+  "mbw/mbw/src/ssh/msg",
   "moonbitstack/mooncrypt/cipher/aes",
 }
 
 // Values
 pub async fn handle_agent_control(AgentRuntime, String) -> String
+
+pub fn handle_agent_request(AgentRuntime, Bytes) -> @msg.AgentResponse
 
 pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> LoadSshKeysResult
 
