@@ -14,8 +14,6 @@ import {
 // Values
 pub async fn handle_agent_control(AgentRuntime, String) -> String
 
-pub fn handle_control_command(DaemonState, String) -> String
-
 pub fn load_ssh_keys(@api.SyncData, @vault.VaultKeys) -> LoadSshKeysResult
 
 pub fn seal_key(SessionKeys, @keys.SshPrivateKey, String) -> SealedSshKey raise SealError

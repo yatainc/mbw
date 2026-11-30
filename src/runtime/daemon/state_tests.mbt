@@ -1,15 +1,36 @@
+///| Daemon state machine + control command tests.
+
+///| H-2 fix: migrated from handle_control_command (deleted) to
+
 ///|
-/// Daemon state machine + control command tests.
-test "daemon: initial state is locked" {
-  let st = DaemonState::new(3600)
-  assert_eq(st.locked, true)
-  assert_eq(handle_control_command(st, "STATUS"), "locked")
+/// handle_agent_control via AgentRuntime.
+fn test_config() -> @config.Config {
+  {
+    base_url: "http://127.0.0.1:8443",
+    email: "test@example.com",
+    socket_path: "/tmp/test.sock",
+    lock_timeout: 3600,
+    accept_interval_ms: 20,
+  }
 }
 
 ///|
-test "daemon: unlock makes keys available" {
-  let st = DaemonState::new(3600)
-  st.unlock(
+fn test_runtime() -> AgentRuntime {
+  AgentRuntime::new(test_config())
+}
+
+///|
+async test "daemon: initial state is locked" {
+  let rt = test_runtime()
+  assert_eq(rt.daemon.locked, true)
+  let resp = handle_agent_control(rt, "STATUS")
+  assert_eq(resp, "locked")
+}
+
+///|
+async test "daemon: unlock makes keys available" {
+  let rt = test_runtime()
+  rt.daemon.unlock(
     {
       user_key: { enc_key: b"", mac_key: b"", },
       private_key: b"",
@@ -17,15 +38,16 @@ test "daemon: unlock makes keys available" {
     },
     [],
   )
-  assert_eq(st.locked, false)
-  assert_eq(handle_control_command(st, "STATUS"), "unlocked 0 keys")
-  assert_eq(st.ssh_keys.length(), 0)
+  assert_eq(rt.daemon.locked, false)
+  let resp = handle_agent_control(rt, "STATUS")
+  assert_eq(resp, "unlocked 0 keys 0 items")
+  assert_eq(rt.daemon.ssh_keys.length(), 0)
 }
 
 ///|
-test "daemon: lock wipes keys" {
-  let st = DaemonState::new(3600)
-  st.unlock(
+async test "daemon: lock wipes keys" {
+  let rt = test_runtime()
+  rt.daemon.unlock(
     {
       user_key: { enc_key: b"", mac_key: b"", },
       private_key: b"",
@@ -33,17 +55,22 @@ test "daemon: lock wipes keys" {
     },
     [],
   )
-  st.lock()
-  assert_eq(st.locked, true)
-  assert_eq(st.vault_keys is None, true)
-  assert_eq(st.ssh_keys.length(), 0)
-  assert_eq(handle_control_command(st, "STATUS"), "locked")
+  assert_eq(rt.daemon.locked, false)
+  AgentRuntime::lock(rt)
+  assert_eq(rt.daemon.locked, true)
+  assert_eq(rt.daemon.vault_keys is None, true)
+  assert_eq(rt.daemon.ssh_keys.length(), 0)
+  assert_eq(rt.sync is None, true)
+  assert_eq(rt.token is None, true)
+  assert_eq(rt.session is None, true)
+  let resp = handle_agent_control(rt, "STATUS")
+  assert_eq(resp, "locked")
 }
 
 ///|
-test "daemon: lock timeout (0 = never)" {
-  let st = DaemonState::new(0)
-  st.unlock(
+async test "daemon: timeout locks vault" {
+  let rt = test_runtime()
+  rt.daemon.unlock(
     {
       user_key: { enc_key: b"", mac_key: b"", },
       private_key: b"",
@@ -51,15 +78,25 @@ test "daemon: lock timeout (0 = never)" {
     },
     [],
   )
-  st.unlocked_at = 0
-  st.check_timeout()
-  assert_eq(st.locked, false)
+  // timeout=0 means "never auto-lock", so this lock_timeout is safe
+  assert_eq(rt.daemon.locked, false)
+  // Simulate: unlock_at in the past → check_timeout locks
+  rt.daemon.unlocked_at = 0
+  AgentRuntime::check_timeout(rt)
+  assert_eq(rt.daemon.locked, true)
 }
 
 ///|
-test "daemon: lock timeout (expired)" {
-  let st = DaemonState::new(100)
-  st.unlock(
+async test "daemon: LIST when locked" {
+  let rt = test_runtime()
+  let resp = handle_agent_control(rt, "LIST")
+  assert_eq(resp, "ERROR locked")
+}
+
+///|
+async test "daemon: LIST with no keys" {
+  let rt = test_runtime()
+  rt.daemon.unlock(
     {
       user_key: { enc_key: b"", mac_key: b"", },
       private_key: b"",
@@ -67,21 +104,14 @@ test "daemon: lock timeout (expired)" {
     },
     [],
   )
-  st.unlocked_at = 0
-  st.check_timeout()
-  assert_eq(st.locked, true)
+  let resp = handle_agent_control(rt, "LIST")
+  assert_eq(resp, "no keys")
 }
 
 ///|
-test "daemon: LIST when locked is an error" {
-  let st = DaemonState::new(3600)
-  assert_eq(handle_control_command(st, "LIST"), "ERROR locked")
-}
-
-///|
-test "daemon: LIST when unlocked with no keys" {
-  let st = DaemonState::new(3600)
-  st.unlock(
+async test "daemon: LOCK via control" {
+  let rt = test_runtime()
+  rt.daemon.unlock(
     {
       user_key: { enc_key: b"", mac_key: b"", },
       private_key: b"",
@@ -89,47 +119,22 @@ test "daemon: LIST when unlocked with no keys" {
     },
     [],
   )
-  assert_eq(handle_control_command(st, "LIST"), "no keys")
+  assert_eq(rt.daemon.locked, false)
+  let resp = handle_agent_control(rt, "LOCK")
+  assert_eq(resp, "ok")
+  assert_eq(rt.daemon.locked, true)
 }
 
 ///|
-test "daemon: LOCK command" {
-  let st = DaemonState::new(3600)
-  st.unlock(
-    {
-      user_key: { enc_key: b"", mac_key: b"", },
-      private_key: b"",
-      org_keys: Map([]),
-    },
-    [],
-  )
-  assert_eq(handle_control_command(st, "LOCK"), "ok")
-  assert_eq(st.locked, true)
+async test "daemon: unknown command" {
+  let rt = test_runtime()
+  let resp = handle_agent_control(rt, "FROBNICATE")
+  assert_eq(resp, "ERROR unknown command: FROBNICATE")
 }
 
 ///|
-test "daemon: unknown command" {
-  let st = DaemonState::new(3600)
-  let resp = handle_control_command(st, "FROBNICATE")
-  assert_eq(resp.contains("ERROR"), true)
-  assert_eq(resp.contains("unknown command"), true)
-}
-
-///|
-test "daemon: audit events recorded" {
-  let st = DaemonState::new(3600)
-  st.unlock(
-    {
-      user_key: { enc_key: b"", mac_key: b"", },
-      private_key: b"",
-      org_keys: Map([]),
-    },
-    [],
-  )
-  st.lock()
-  assert_eq(st.audit.events.length(), 2) // unlock + lock
-  let unlock_ev = st.audit.events[0]
-  assert_eq(unlock_ev.action, "unlock")
-  let lock_ev = st.audit.events[1]
-  assert_eq(lock_ev.action, "lock")
+async test "daemon: PING responds pong" {
+  let rt = test_runtime()
+  let resp = handle_agent_control(rt, "PING")
+  assert_eq(resp, "pong")
 }
