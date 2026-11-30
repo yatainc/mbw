@@ -202,12 +202,7 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
     return "ERROR unlock: no password"
   }
   let cfg = rt.config
-
-  // endpoints
-  let endpoints : @api.Endpoints = {
-    api: cfg.base_url + "/api",
-    identity: cfg.base_url + "/identity",
-  }
+  let endpoints = endpoints_of(cfg)
 
   // prelogin: get KDF params
   let prelogin = @api.prelogin(endpoints, cfg.email) catch {
@@ -273,12 +268,8 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
   let session = SessionKeys::generate() catch {
     _ => return "ERROR unlock: session key generation failed"
   }
-  let enc_keys : Array[SealedSshKey] = []
-  for key in result.keys {
-    let sk = seal_key(session, key.priv_, key.comment) catch {
-      _ => return "ERROR unlock: key sealing failed"
-    }
-    enc_keys.push(sk)
+  let enc_keys = seal_all(session, result.keys) catch {
+    _ => return "ERROR unlock: key sealing failed"
   }
   // update runtime state
   rt.daemon.unlock(vault_keys, result.keys)
@@ -287,16 +278,7 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
   rt.encrypted_keys = enc_keys
   rt.session = Some(session)
 
-  // report failures
-  if result.failed.length() > 0 {
-    let mut warnings : String = "ok"
-    for (id, reason) in result.failed {
-      warnings = warnings + "\nwarning: \{id}: \{reason}"
-    }
-    warnings
-  } else {
-    "ok"
-  }
+  format_warnings(result.failed)
 }
 
 ///|
@@ -309,11 +291,7 @@ async fn control_sync(rt : AgentRuntime) -> String {
     Some(t) => t
     None => return "ERROR sync: no token"
   }
-  let cfg = rt.config
-  let endpoints : @api.Endpoints = {
-    api: cfg.base_url + "/api",
-    identity: cfg.base_url + "/identity",
-  }
+  let endpoints = endpoints_of(rt.config)
   let sync = @api.sync(endpoints, token) catch {
     _ => return "ERROR sync: failed"
   }
@@ -489,4 +467,47 @@ fn split_first_word(line : String) -> (String, String) {
     ""
   }
   (word, rest)
+}
+
+///|
+/// Derive endpoints from config (H-5 fix: single construction point).
+fn endpoints_of(cfg : @config.Config) -> @api.Endpoints {
+  { api: cfg.base_url + "/api", identity: cfg.base_url + "/identity", }
+}
+
+///|
+/// Seal SSH keys with a session key (H-5 fix: shared between unlock/sync).
+fn seal_all(
+  session : SessionKeys,
+  keys : Array[VaultKey],
+) -> Array[SealedSshKey] raise SealError {
+  let out : Array[SealedSshKey] = []
+  for key in keys {
+    let sk = seal_key(session, key.priv_, key.comment) catch {
+      _ => raise KeyError("key sealing failed")
+    }
+    out.push(sk)
+  }
+  out
+}
+
+///|
+/// Format load failures as "ok\nwarning: id: reason" lines (H-5 fix).
+fn format_warnings(failed : Array[(String, String)]) -> String {
+  if failed.length() == 0 {
+    "ok"
+  } else {
+    let parts : Array[String] = ["ok"]
+    for (id, reason) in failed {
+      parts.push("warning: \{id}: \{reason}")
+    }
+    let mut out : String = ""
+    for i = 0; i < parts.length(); i = i + 1 {
+      if i > 0 {
+        out = out + "\n"
+      }
+      out = out + parts[i]
+    }
+    out
+  }
 }
