@@ -127,7 +127,7 @@ async fn main {
     _ => die("sync failed")
   }
   println(
-    "   Tokens acquired, \{sync_data.ssh_key_entries.length()} SSH key entries",
+    "   Tokens acquired, \{sync_data.cipher_entries.length()} SSH key entries",
   )
 
   // ---- 3. Unlock the vault ----

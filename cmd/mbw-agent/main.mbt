@@ -146,31 +146,30 @@ fn parse_args(
   let keys : Array[String] = []
   let mut i = 0
   while i < args.length() {
-    let arg = args[i]
-    if arg == "--config" {
-      if i + 1 < args.length() {
-        config = Some(args[i + 1])
-        i = i + 2
-        continue
-      }
-    } else if arg == "--ssh-socket" {
-      if i + 1 < args.length() {
-        ssh_socket = Some(args[i + 1])
-        i = i + 2
-        continue
-      }
-    } else if arg == "--control-socket" {
-      if i + 1 < args.length() {
-        control_socket = Some(args[i + 1])
-        i = i + 2
-        continue
-      }
-    } else if arg == "--key" {
-      if i + 1 < args.length() {
-        keys.push(args[i + 1])
-        i = i + 2
-        continue
-      }
+    let has_value = i + 1 < args.length()
+    let value : String = if has_value { args[i + 1] } else { "" }
+    match args[i] {
+      "--config" =>
+        if has_value {
+          config = Some(value)
+          i = i + 1
+        }
+      "--ssh-socket" =>
+        if has_value {
+          ssh_socket = Some(value)
+          i = i + 1
+        }
+      "--control-socket" =>
+        if has_value {
+          control_socket = Some(value)
+          i = i + 1
+        }
+      "--key" =>
+        if has_value {
+          keys.push(value)
+          i = i + 1
+        }
+      _ => ()
     }
     i = i + 1
   }
@@ -245,17 +244,11 @@ async fn main {
   for i = 1; i < all_args.length(); i = i + 1 {
     args.push(all_args[i])
   }
-  if args.length() < 1 || args[0] == "--help" || args[0] == "-h" {
-    if args.length() < 1 {
-      // No args: run with defaults (daemon mode)
-    } else {
-      usage()
-      return
-    }
-  } else if args[0] == "--help" || args[0] == "-h" {
+  if args.length() >= 1 && (args[0] == "--help" || args[0] == "-h") {
     usage()
     return
   }
+  // No args: run with defaults (daemon mode)
 
   let (config_arg, ssh_socket_arg, control_socket_arg, key_files) = parse_args(
     args,

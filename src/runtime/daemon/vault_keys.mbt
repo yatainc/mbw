@@ -28,8 +28,11 @@ pub fn load_ssh_keys(
 ) -> LoadSshKeysResult {
   let out : Array[VaultKey] = []
   let failed : Array[(String, String)] = []
-  for entry in sync.ssh_key_entries {
-    let private_key_enc = match entry.private_key {
+  for entry in sync.cipher_entries {
+    if entry.cipher_type != 5 {
+      continue
+    }
+    let private_key_enc = match entry.ssh_private_key {
       Some(k) => k
       None => {
         failed.push((entry.id, "no private key"))

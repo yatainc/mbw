@@ -81,15 +81,16 @@ test "sync: profile + one ssh key entry, mixed case" {
     ("org-1", k) => assert_eq(k, "4.zz")
     _ => fail("unexpected org")
   }
-  assert_eq(data.ssh_key_entries.length(), 1)
-  let e = data.ssh_key_entries[0]
+  assert_eq(data.cipher_entries.length(), 1)
+  let e = data.cipher_entries[0]
   assert_eq(e.id, "cipher-1")
+  assert_eq(e.cipher_type, 5)
   assert_eq(e.name, "2.xx|yy|zz")
   assert_eq(e.organization_id is None, true)
   assert_eq(e.key is Some("2.ik|ik|ik"), true)
-  assert_eq(e.private_key is Some("2.pk1|pk2|pk3"), true)
-  assert_eq(e.public_key is Some("2.pub1|pub2|pub3"), true)
-  assert_eq(e.fingerprint is Some("2.fp1|fp2|fp3"), true)
+  assert_eq(e.ssh_private_key is Some("2.pk1|pk2|pk3"), true)
+  assert_eq(e.ssh_public_key is Some("2.pub1|pub2|pub3"), true)
+  assert_eq(e.ssh_fingerprint is Some("2.fp1|fp2|fp3"), true)
 }
 
 ///|
@@ -113,5 +114,5 @@ test "sync: org cipher entry carries organizationId" {
     "\"sshKey\":{\"privateKey\":\"x\"}}]}"
   let j = parse_ok(fixture)
   let data = parse_sync(j)
-  assert_eq(data.ssh_key_entries[0].organization_id is Some("org-9"), true)
+  assert_eq(data.cipher_entries[0].organization_id is Some("org-9"), true)
 }

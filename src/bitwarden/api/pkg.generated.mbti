@@ -77,7 +77,6 @@ pub(all) struct SyncCipherEntry {
 #derive(@debug.Debug)
 pub(all) struct SyncData {
   profile : SyncProfile
-  ssh_key_entries : Array[SyncSshKeyEntry]
   cipher_entries : Array[SyncCipherEntry]
 }
 
@@ -86,17 +85,6 @@ pub(all) struct SyncProfile {
   key : String
   private_key : String
   organizations : Array[(String, String)]
-}
-
-#derive(@debug.Debug)
-pub(all) struct SyncSshKeyEntry {
-  id : String
-  name : String
-  organization_id : String?
-  key : String?
-  private_key : String?
-  public_key : String?
-  fingerprint : String?
 }
 
 #derive(@debug.Debug)

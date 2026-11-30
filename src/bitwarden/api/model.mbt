@@ -123,23 +123,6 @@ pub fn parse_token(j : Json) -> TokenRes raise ApiError {
   }
 }
 
-///|
-/// An SSH key cipher entry, as carried in the sync response.
-#derive(Debug)
-pub(all) struct SyncSshKeyEntry {
-  id : String
-  name : String
-  organization_id : String?
-  /// EncString-protected item key, when the cipher has one.
-  key : String?
-  /// EncString-protected OpenSSH private key text.
-  private_key : String?
-  /// EncString-protected OpenSSH public key line.
-  public_key : String?
-  /// EncString-protected fingerprint (as stored).
-  fingerprint : String?
-}
-
 ///| A vault cipher entry (any type). For SSH keys (type 5), the ssh_key
 
 ///|
@@ -181,7 +164,6 @@ pub(all) struct SyncProfile {
 #derive(Debug)
 pub(all) struct SyncData {
   profile : SyncProfile
-  ssh_key_entries : Array[SyncSshKeyEntry]
   /// All cipher entries (including SSH keys) for CLI access.
   cipher_entries : Array[SyncCipherEntry]
 }
@@ -232,7 +214,6 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
     Array(arr) => arr
     _ => abort("unreachable")
   }
-  let entries : Array[SyncSshKeyEntry] = []
   let cipher_entries : Array[SyncCipherEntry] = []
   for cipher in cipher_arr {
     // deleted ciphers are skipped (rbw: deleted_date is Some -> None)
@@ -303,25 +284,6 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
       ssh_public_key: ssh_pub,
       ssh_fingerprint: ssh_fp,
     })
-
-    // SSH key entries for the agent
-    if cipher_type == 5 {
-      let ssh_key = match field(cipher, ["SshKey", "sshKey"]) {
-        Some(v) => v
-        None => continue
-      }
-      entries.push({
-        id,
-        name,
-        organization_id: org_id,
-        key: item_key,
-        private_key: string_opt_field(ssh_key, ["PrivateKey", "privateKey"]),
-        public_key: string_opt_field(ssh_key, ["PublicKey", "publicKey"]),
-        fingerprint: string_opt_field(ssh_key, [
-          "KeyFingerprint", "keyFingerprint", "Fingerprint", "fingerprint",
-        ]),
-      })
-    }
   }
-  { profile, ssh_key_entries: entries, cipher_entries, }
+  { profile, cipher_entries, }
 }
