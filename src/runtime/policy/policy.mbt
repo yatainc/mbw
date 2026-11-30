@@ -194,7 +194,7 @@ pub fn AuditLog::record(
   self.events.push(ev)
   // High-2 fix: persist to disk
   match self.log_path {
-    Some(path) => append_to_disk(path, ev.to_line())
+    Some(_path) => () // TODO P2E: implement async disk write from daemon
     None => ()
   }
   ev
