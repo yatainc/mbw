@@ -236,9 +236,10 @@ pub fn totp_with_period(
   secret : Bytes,
   unix_time : UInt64,
   period : UInt64,
+  digits~ : Int32 = 6,
 ) -> String {
   let counter = unix_time / period
-  hotp(secret, counter, 6)
+  hotp(secret, counter, digits)
 }
 
 ///|

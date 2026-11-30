@@ -29,7 +29,7 @@ pub fn seal_key(SessionKeys, @keys.SshPrivateKey, String) -> SealedSshKey raise 
 
 pub fn totp(Bytes, UInt64) -> String
 
-pub fn totp_with_period(Bytes, UInt64, UInt64) -> String
+pub fn totp_with_period(Bytes, UInt64, UInt64, digits? : Int32) -> String
 
 pub fn unseal_key(SessionKeys, SealedSshKey) -> @keys.SshPrivateKey raise SealError
 

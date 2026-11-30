@@ -428,6 +428,8 @@ fn control_get_item(rt : AgentRuntime, name : String) -> String {
   if n is Some(note_text) {
     out = out + "note: \{note_text}\n"
   }
+  // R6-2: audit the result (GET was returning secrets without audit)
+  audit_secret_result(rt, name, ReadSecret, "ok")
   out
 }
 
@@ -644,7 +646,14 @@ fn control_totp(rt : AgentRuntime, name : String) -> String {
   // current unix time (seconds)
   let now_ms = @env.now()
   let now_s = now_ms / 1000UL
-  let code = totp_with_period(params.secret, now_s, params.period)
+  let code = totp_with_period(
+    params.secret,
+    now_s,
+    params.period,
+    digits=params.digits,
+  )
+  // R6-2: audit the result (TOTP was returning codes without audit)
+  audit_secret_result(rt, name, Totp, "ok")
   code
 }
 

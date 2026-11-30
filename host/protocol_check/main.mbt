@@ -3,7 +3,11 @@
 ///|
 /// Prevents silent regressions (e.g., moon fmt reverting edits).
 async fn main {
-  let base = "/home/ubuntu/mbw"
+  // R6-1 fix: use MBW_REPO env or current working directory
+  let base : String = match @env.get_env_var("MBW_REPO") {
+    Some(b) => b
+    None => ""
+  }
   // Check 1: CLI sends length-prefixed
   let cli_src = @fs.read_text(base + "/cmd/mbw/main.mbt") catch {
     _ => {
@@ -43,7 +47,9 @@ async fn main {
   println("OK: Response is length-prefixed")
   // P0-1 guard: auto-spawn must NOT include ~/.local/bin (user-writable)
   // Check for the specific user-writable path pattern (not /usr/local/bin which is admin-owned)
-  if cli_src.contains("~/.local/bin") {
+  // R6-1 fix: check for "/.local/bin" (matches both "~/.local/bin" literal
+  // and 'home + "/.local/bin"' concatenated patterns)
+  if cli_src.contains("/.local/bin") {
     println(
       "FAIL: auto-spawn includes ~/.local/bin (master password theft risk)",
     )
@@ -53,6 +59,19 @@ async fn main {
     @env.exit(1)
   }
   println("OK: auto-spawn excludes ~/.local/bin (user-writable path)")
+
+  // R6-1: guard se_helper_path too (biometry/helper.mbt)
+  let bio_src = @fs.read_text(base + "/src/runtime/biometry/helper.mbt") catch {
+    _ => {
+      println("FAIL: cannot read biometry/helper.mbt")
+      @env.exit(1)
+    }
+  }
+  if bio_src.contains("/.local/bin") {
+    println("FAIL: se_helper_path includes ~/.local/bin (TCB integrity risk)")
+    @env.exit(1)
+  }
+  println("OK: se_helper_path excludes ~/.local/bin")
 
   println("protocol_check: PASS")
 }

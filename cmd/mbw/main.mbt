@@ -274,7 +274,12 @@ async fn cli_main() -> Int32 {
       match send_control("LIST") {
         Some(r) => {
           println("\{r}")
-          0
+          // R6-7: exit 1 on error (consistent with other secret commands)
+          if r.has_prefix("ERROR") {
+            1
+          } else {
+            0
+          }
         }
         None => return fail_with("agent not running")
       }
