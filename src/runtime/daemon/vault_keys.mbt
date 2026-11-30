@@ -75,17 +75,3 @@ pub fn load_ssh_keys(
   }
   { keys: out, failed, }
 }
-
-///|
-/// Bridge to the agent's key store.
-pub fn vault_keys_to_agent_store(
-  keys : Array[VaultKey],
-) -> @agent.AgentKeyStore {
-  let store = @agent.AgentKeyStore::new()
-  for k in keys {
-    // The AgentKeyStore expects raw text; we need to re-serialize or
-    // use a different entry point. For now, build entries directly.
-    store.entries.push({ key: k.priv_, comment: k.comment, })
-  }
-  store
-}

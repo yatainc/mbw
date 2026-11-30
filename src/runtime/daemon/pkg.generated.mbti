@@ -23,8 +23,6 @@ pub fn seal_key(SessionKeys, @keys.SshPrivateKey, String) -> SealedSshKey raise 
 
 pub fn unseal_key(SessionKeys, SealedSshKey) -> @keys.SshPrivateKey raise SealError
 
-pub fn vault_keys_to_agent_store(Array[VaultKey]) -> @agent.AgentKeyStore
-
 // Errors
 pub suberror SealError {
   KeyError(String)

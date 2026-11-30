@@ -24,17 +24,18 @@
 import Foundation
 import Security
 
+// MARK: - Error output helper (L-9: dedup 15+ stderr writes)
+
+func err(_ msg: String) {
+    FileHandle.standardError.write((msg + "\n").data(using: .utf8)!)
+}
+
 // MARK: - Constants
 
 let eciesAlgorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
 let keyLabel = "mbw-user-key-wrap"
 
 // MARK: - Zeroization
-
-/// Zero a mutable byte buffer after use.
-func zero(_ data: inout [UInt8]) {
-    for i in data.indices { data[i] = 0 }
-}
 
 // MARK: - SE Key Management
 
@@ -48,7 +49,7 @@ func secAccessControl() -> SecAccessControl? {
     )
     guard let ac = ac else {
         if let err = error?.takeRetainedValue() {
-            FileHandle.standardError.write("access-control: \(err)".data(using: .utf8)!)
+            err("access-control: \(err)")
         }
         return nil
     }
@@ -74,13 +75,13 @@ func createSEKey() -> (privateKey: SecKey, publicKeyData: Data)? {
         attributes as CFDictionary, &error
     ) else {
         if let err = error?.takeRetainedValue() {
-            FileHandle.standardError.write("create-key: \(err)".data(using: .utf8)!)
+            err("create-key: \(err)")
         }
         return nil
     }
 
     guard let publicKey = SecKeyCopyPublicKey(privateKey) else {
-        FileHandle.standardError.write("copy-public: failed".data(using: .utf8)!)
+        err("copy-public: failed")
         return nil
     }
 
@@ -90,7 +91,7 @@ func createSEKey() -> (privateKey: SecKey, publicKeyData: Data)? {
         publicKey, &exportError
     ) as Data? else {
         if let err = exportError?.takeRetainedValue() {
-            FileHandle.standardError.write("export-public: \(err)".data(using: .utf8)!)
+            err("export-public: \(err)")
         }
         return nil
     }
@@ -110,10 +111,7 @@ func loadSEKey() -> SecKey? {
     let status = SecItemCopyMatching(query as CFDictionary, &result)
     guard status == errSecSuccess, let key = result as? SecKey else {
         if status != errSecItemNotFound {
-            FileHandle.standardError.write(
-                "load-key: \(SecCopyErrorMessageString(status, nil) ?? "error" as CFString)"
-                    .data(using: .utf8)!
-            )
+            err("load-key: \(SecCopyErrorMessageString(status, nil) ?? "error" as CFString)")
         }
         return nil
     }
@@ -138,11 +136,11 @@ func opGenerate() -> Int32 {
 
 func opWrap(publicKeyB64: String, plaintextB64: String) -> Int32 {
     guard let publicKeyRaw = Data(base64Encoded: publicKeyB64) else {
-        FileHandle.standardError.write("wrap: invalid public key b64".data(using: .utf8)!)
+        err("wrap: invalid public key b64")
         return 1
     }
     guard let plaintext = Data(base64Encoded: plaintextB64) else {
-        FileHandle.standardError.write("wrap: invalid plaintext b64".data(using: .utf8)!)
+        err("wrap: invalid plaintext b64")
         return 1
     }
 
@@ -156,7 +154,7 @@ func opWrap(publicKeyB64: String, plaintextB64: String) -> Int32 {
         publicKeyRaw as CFData, pubAttributes as CFDictionary, &error
     ) else {
         if let err = error?.takeRetainedValue() {
-            FileHandle.standardError.write("wrap: invalid public key \(err)".data(using: .utf8)!)
+            err("wrap: invalid public key \(err)")
         }
         return 1
     }
@@ -169,7 +167,7 @@ func opWrap(publicKeyB64: String, plaintextB64: String) -> Int32 {
         &error
     ) as Data? else {
         if let err = error?.takeRetainedValue() {
-            FileHandle.standardError.write("wrap: encrypt failed \(err)".data(using: .utf8)!)
+            err("wrap: encrypt failed \(err)")
         }
         return 1
     }
@@ -180,12 +178,12 @@ func opWrap(publicKeyB64: String, plaintextB64: String) -> Int32 {
 
 func opUnwrap(ciphertextB64: String) -> Int32 {
     guard let ciphertext = Data(base64Encoded: ciphertextB64) else {
-        FileHandle.standardError.write("unwrap: invalid ciphertext b64".data(using: .utf8)!)
+        err("unwrap: invalid ciphertext b64")
         return 1
     }
 
     guard let privateKey = loadSEKey() else {
-        FileHandle.standardError.write("unwrap: SE key not found. Run 'generate' first.".data(using: .utf8)!)
+        err("unwrap: SE key not found. Run 'generate' first.")
         return 1
     }
 
@@ -198,7 +196,7 @@ func opUnwrap(ciphertextB64: String) -> Int32 {
         &error
     ) as Data? else {
         if let err = error?.takeRetainedValue() {
-            FileHandle.standardError.write("unwrap: decrypt failed \(err)".data(using: .utf8)!)
+            err("unwrap: decrypt failed \(err)")
         }
         return 1
     }
@@ -226,10 +224,7 @@ func base64(_ data: Data) -> String {
 
 let args = CommandLine.arguments
 guard args.count >= 2 else {
-    FileHandle.standardError.write(
-        "usage: mbw-se-helper <generate|wrap|unwrap> [args]\n  generate                      — create SE key pair, print public key\n  wrap <b64_pubkey> <b64_plain> — encrypt, print b64(ciphertext)\n  unwrap <b64_ciphertext>       — decrypt, print b64(plaintext) [Touch ID]"
-            .data(using: .utf8)!
-    )
+    err("usage: mbw-se-helper <generate|wrap|unwrap> [args]\n  generate                      — create SE key pair, print public key\n  wrap <b64_pubkey> <b64_plain> — encrypt, print b64(ciphertext)\n  unwrap <b64_ciphertext>       — decrypt, print b64(plaintext) [Touch ID]")
     exit(1)
 }
 
@@ -241,20 +236,20 @@ case "generate":
     exitCode = opGenerate()
 case "wrap":
     guard args.count >= 4 else {
-        FileHandle.standardError.write("wrap: need <b64_pubkey> <b64_plain>".data(using: .utf8)!)
+        err("wrap: need <b64_pubkey> <b64_plain>")
         exitCode = 1
         break
     }
     exitCode = opWrap(publicKeyB64: args[2], plaintextB64: args[3])
 case "unwrap":
     guard args.count >= 3 else {
-        FileHandle.standardError.write("unwrap: need <b64_ciphertext>".data(using: .utf8)!)
+        err("unwrap: need <b64_ciphertext>")
         exitCode = 1
         break
     }
     exitCode = opUnwrap(ciphertextB64: args[2])
 default:
-    FileHandle.standardError.write("unknown command: \(command)".data(using: .utf8)!)
+    err("unknown command: \(command)")
     exitCode = 1
 }
 
