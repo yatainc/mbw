@@ -1,14 +1,11 @@
 import {
-  "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
-  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
 }
 
 options(
   is_main: true,
   "allow-experimental-packages": [
-    "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
   ],
 )
