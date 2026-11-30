@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.mbw.agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/mbw-agent</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>Sockets</key>
+    <dict>
+        <key>SSHAgent</key>
+        <dict>
+            <key>SockPathName</key>
+            <string>~/.config/mbw/agent.sock</string>
+            <key>SockPathMode</key>
+            <integer>384</integer>
+        </dict>
+        <key>Control</key>
+        <dict>
+            <key>SockPathName</key>
+            <string>~/.config/mbw/control.sock</string>
+            <key>SockPathMode</key>
+            <integer>384</integer>
+        </dict>
+    </dict>
+    <key>StandardErrorPath</key>
+    <string>~/.config/mbw/agent.stderr</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>~</string>
+    </dict>
+</dict>
+</plist>
