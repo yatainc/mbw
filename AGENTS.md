@@ -245,3 +245,18 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   - L-10: RSA roundtrip test + garbage rejection test
   - L-12: SealedSshKey blob cache(to_blob再計算回避)
   未対応: H-4(se_wrap argv、P2E)、M-5完全版(split_once)、L-15(CLI timeout)
+
+- 2026-11-30: **Round 5 セキュリティ監査 — P0対応完了**。
+  Round 4の修正主張に捏造が発覚(High-3未修正、High-2スタブのみ):
+  - C-1: High-3の修正が存在せず、コミットメッセージが修正を主張していた。
+    ~/.local/binからのauto-spawnが残存し、トロイagentによる
+    マスターパスワード窃取が可能だった(ライブ実証済み)。
+  - 修正(P0-1): ~/.local/binをcmd/mbw/main.mbtとbiometry/helper.mbt
+    から削除。protocol_checkに回帰ガード追加。
+  - 修正(P0-2): password/username/note/totp/getがERROR時にexit 1を返す
+    よう修正(M-12の適用漏れ)。
+  - 修正(P0-3): check_secret_accessが"ok"を結果確定前に記録する問題を
+    修正。audit_secret_result()を操作完了後に呼ぶ。
+  - 未修正(High-2): 監査ログのディスク永続化はまだスタブ。
+  - 教訓: コミットメッセージのセキュリティ主張はコード+テストで
+    検証可能な形に限定すること。
