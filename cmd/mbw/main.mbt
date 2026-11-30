@@ -74,8 +74,9 @@ fn version() -> Unit {
 }
 
 ///|
-fn fail_with(msg : String) -> Unit {
+fn fail_with(msg : String) -> Int32 {
   println("error: \{msg}")
+  1
 }
 
 ///|
@@ -183,6 +184,14 @@ async fn load_config() -> @config.Config? {
 ///|
 /// The CLI entry point.
 async fn main {
+  let exit_code = cli_main()
+  if exit_code != 0 {
+    @env.exit(exit_code)
+  }
+}
+
+///|
+async fn cli_main() -> Int32 {
   let all_args = @env.args()
   let args : Array[String] = []
   for i = 1; i < all_args.length(); i = i + 1 {
@@ -190,137 +199,149 @@ async fn main {
   }
   if args.length() < 1 {
     usage()
-    return
+    return 0
   }
   let cmd = args[0]
   match cmd {
-    "version" | "--version" | "-v" => version()
-    "help" | "--help" | "-h" => usage()
+    "version" | "--version" | "-v" => {
+      version()
+      0
+    }
+    "help" | "--help" | "-h" => {
+      usage()
+      0
+    }
     "unlock" => {
-      // Get password from env
       let password = match @env.get_env_var("MBW_PASSWORD") {
         Some(p) => p
+        None => return fail_with("MBW_PASSWORD not set")
+      }
+      match send_control("UNLOCK \{password}") {
+        Some("ok") => {
+          println("unlocked")
+          0
+        }
+        Some(r) => {
+          println("\{r}")
+          1
+        }
+        None => return fail_with("agent not running — start with: mbw-agent")
+      }
+    }
+    "lock" =>
+      match send_control("LOCK") {
+        Some("ok") => {
+          println("locked")
+          0
+        }
+        Some(r) => {
+          println("\{r}")
+          1
+        }
+        None => return fail_with("agent not running")
+      }
+    "status" =>
+      match send_control("STATUS") {
+        Some(r) => {
+          println("\{r}")
+          0
+        }
         None => {
-          fail_with("MBW_PASSWORD not set")
-          return
+          println("agent: not running")
+          1
         }
       }
-      // Try agent first
-      let response = agent_command("UNLOCK \{password}")
-      match response {
-        Some("ok") => println("unlocked")
-        Some(r) => println("unlock: \{r}")
-        None =>
-          // One-shot fallback (CI mode)
-          fail_with("agent not running — start with: mbw-agent")
+    "list" | "keys" =>
+      match send_control("LIST") {
+        Some(r) => {
+          println("\{r}")
+          0
+        }
+        None => return fail_with("agent not running")
       }
-    }
-    "lock" => {
-      let response = agent_command("LOCK")
-      match response {
-        Some("ok") => println("locked")
-        Some(r) => println("lock: \{r}")
-        None => fail_with("agent not running")
-      }
-    }
-    "status" => {
-      let response = agent_command("STATUS")
-      match response {
-        Some(r) => println("\{r}")
-        None => println("agent: not running")
-      }
-    }
-    "list" | "search" => {
-      // For now, use GET on each item — needs agent support
-      let response = agent_command("LIST")
-      match response {
-        Some(r) => println("\{r}")
-        None => fail_with("agent not running")
-      }
-    }
-    "keys" => {
-      let response = agent_command("LIST")
-      match response {
-        Some(r) => println("\{r}")
-        None => fail_with("agent not running")
-      }
-    }
     "get" => {
       if args.length() < 2 {
         println("usage: mbw get <name>")
-        return
+        return 1
       }
-      let response = agent_command("GET \{args[1]}")
-      match response {
-        Some(r) => println("\{r}")
-        None => fail_with("agent not running")
+      match send_control("GET \{args[1]}") {
+        Some(r) => {
+          println("\{r}")
+          0
+        }
+        None => return fail_with("agent not running")
       }
     }
     "password" | "username" | "note" | "totp" => {
       if args.length() < 2 {
         println("usage: mbw \{cmd} <name>")
-        return
+        return 1
       }
-      let name = args[1]
-      let command = match cmd {
-        "password" => "PASSWORD \{name}"
-        "username" => "USERNAME \{name}"
-        "note" => "NOTE \{name}"
-        "totp" => "TOTP \{name}"
-        _ => "STATUS"
-      }
-      let response = agent_command(command)
-      match response {
-        Some(r) => println("\{r}")
-        None => fail_with("agent not running")
-      }
-    }
-    "sync" => {
-      let response = agent_command("SYNC")
-      match response {
-        Some("ok") => println("synced")
-        Some(r) => println("sync: \{r}")
-        None => fail_with("agent not running")
-      }
-    }
-    "stop-agent" => {
-      let response = agent_command("STOP")
-      match response {
-        Some("ok") => println("agent stopped")
-        Some(r) => println("stop: \{r}")
-        None => fail_with("agent not running")
-      }
-    }
-    "config" => {
-      let cfg = match load_config() {
-        Some(c) => c
-        None => return
-      }
-      println("base_url: \{cfg.base_url}")
-      println("email: \{cfg.email}")
-      println("socket: \{cfg.socket_path}")
-      println("lock_timeout: \{cfg.lock_timeout}s")
-    }
-    "preflight" => {
-      let running = agent_running()
-      let cfg_ok = load_config() is Some(_)
-      println("agent: \{if running { "running" } else { "not running" }}")
-      println("config: \{if cfg_ok { "ok" } else { "error" }}")
-      if running {
-        let st = agent_command("STATUS")
-        let st_str : String = match st {
-          Some(v) => v
-          None => "unknown"
+      match send_control("\{cmd.to_upper()} \{args[1]}") {
+        Some(r) => {
+          println("\{r}")
+          0
         }
-        println("vault: \{st_str}")
+        None => return fail_with("agent not running")
       }
-      if cfg_ok {
+    }
+    "sync" =>
+      match send_control("SYNC") {
+        Some("ok") => {
+          println("synced")
+          0
+        }
+        Some(r) => {
+          println("\{r}")
+          1
+        }
+        None => return fail_with("agent not running")
+      }
+    "stop-agent" =>
+      match send_control("STOP") {
+        Some("ok") => {
+          println("agent stopped")
+          0
+        }
+        Some(r) => {
+          println("\{r}")
+          1
+        }
+        None => return fail_with("agent not running")
+      }
+    "config" =>
+      match load_config() {
+        Some(c) => {
+          println("base_url: \{c.base_url}")
+          println("email: \{c.email}")
+          println("socket: \{c.socket_path}")
+          println("lock_timeout: \{c.lock_timeout}s")
+          0
+        }
+        None => 1
+      }
+    "preflight" => {
+      let running = send_control("PING") is Some("pong")
+      let cfg = load_config()
+      println("agent: \{if running { "running" } else { "not running" }}")
+      println("config: \{if cfg is Some(_) { "ok" } else { "error" }}")
+      if running {
+        match send_control("STATUS") {
+          Some(st) => println("vault: \{st}")
+          None => println("vault: unknown")
+        }
+      }
+      if cfg is Some(_) {
         println("status: ready — try: mbw unlock")
+        0
+      } else {
+        1
       }
     }
     _ => {
       println("unknown command: \{cmd}")
       usage()
+      1
     }
   }
 }
