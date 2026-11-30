@@ -182,6 +182,33 @@ async fn load_config() -> @config.Config? {
   }
 }
 
+///| Send a control command, print the response, and compute the exit
+
+///| code (0 on success, 1 on ERROR / agent down). When `ok_msg` is given
+
+///| and the response is not an error, prints `ok_msg` instead of the raw
+
+///|
+/// response (LOCK -> "locked", SYNC -> "synced", ...).
+async fn control_command(command : String, ok_msg? : String) -> Int32 {
+  match send_control(command) {
+    Some(r) => {
+      let ok = !r.has_prefix("ERROR")
+      if ok && ok_msg is Some(msg) {
+        println(msg)
+      } else {
+        println("\{r}")
+      }
+      if ok {
+        0
+      } else {
+        1
+      }
+    }
+    None => fail_with("agent not running")
+  }
+}
+
 ///|
 /// The CLI entry point.
 async fn main {
@@ -247,18 +274,7 @@ async fn cli_main() -> Int32 {
         None => return fail_with("agent not running — start with: mbw-agent")
       }
     }
-    "lock" =>
-      match send_control("LOCK") {
-        Some("ok") => {
-          println("locked")
-          0
-        }
-        Some(r) => {
-          println("\{r}")
-          1
-        }
-        None => return fail_with("agent not running")
-      }
+    "lock" => control_command("LOCK", ok_msg="locked")
     "status" =>
       match send_control("STATUS") {
         Some(r) => {
@@ -270,79 +286,26 @@ async fn cli_main() -> Int32 {
           1
         }
       }
-    "list" | "keys" =>
-      match send_control("LIST") {
-        Some(r) => {
-          println("\{r}")
-          // R6-7: exit 1 on error (consistent with other secret commands)
-          if r.has_prefix("ERROR") {
-            1
-          } else {
-            0
-          }
-        }
-        None => return fail_with("agent not running")
-      }
+    // R6-7: exit 1 on error (consistent with other secret commands)
+    "list" | "keys" => control_command("LIST")
     "get" => {
       if args.length() < 2 {
         println("usage: mbw get <name>")
         return 1
       }
-      match send_control("GET \{args[1]}") {
-        Some(r) => {
-          println("\{r}")
-          // P0-2 (H-1/M-12): exit 1 on error
-          if r.has_prefix("ERROR") {
-            1
-          } else {
-            0
-          }
-        }
-        None => return fail_with("agent not running")
-      }
+      // P0-2 (H-1/M-12): exit 1 on error
+      control_command("GET \{args[1]}")
     }
     "password" | "username" | "note" | "totp" => {
       if args.length() < 2 {
         println("usage: mbw \{cmd} <name>")
         return 1
       }
-      match send_control("\{cmd.to_upper()} \{args[1]}") {
-        Some(r) => {
-          println("\{r}")
-          // P0-2 (H-1/M-12): exit 1 on error (locked, not found, denied)
-          if r.has_prefix("ERROR") {
-            1
-          } else {
-            0
-          }
-        }
-        None => return fail_with("agent not running")
-      }
+      // P0-2 (H-1/M-12): exit 1 on error (locked, not found, denied)
+      control_command("\{cmd.to_upper()} \{args[1]}")
     }
-    "sync" =>
-      match send_control("SYNC") {
-        Some("ok") => {
-          println("synced")
-          0
-        }
-        Some(r) => {
-          println("\{r}")
-          1
-        }
-        None => return fail_with("agent not running")
-      }
-    "stop-agent" =>
-      match send_control("STOP") {
-        Some("ok") => {
-          println("agent stopped")
-          0
-        }
-        Some(r) => {
-          println("\{r}")
-          1
-        }
-        None => return fail_with("agent not running")
-      }
+    "sync" => control_command("SYNC", ok_msg="synced")
+    "stop-agent" => control_command("STOP", ok_msg="agent stopped")
     "config" =>
       match load_config() {
         Some(c) => {

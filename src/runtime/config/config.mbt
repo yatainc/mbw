@@ -20,7 +20,6 @@ pub(all) struct Config {
 }
 
 ///|
-pub const DEFAULT_CONFIG_PATH : String = "~/.config/mbw/config.json"
 
 ///|
 pub suberror ConfigError {

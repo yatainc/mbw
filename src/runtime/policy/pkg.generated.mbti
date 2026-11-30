@@ -25,11 +25,9 @@ pub fn AuditEvent::to_line(Self) -> String
 pub(all) struct AuditLog {
   events : Array[AuditEvent]
   mut seq : Int32
-  log_path : String?
 }
 pub fn AuditLog::new() -> Self
 pub fn AuditLog::record(Self, String, String, String, String) -> AuditEvent
-pub fn AuditLog::with_disk() -> Self
 
 pub(all) enum Operation {
   ListIdentities

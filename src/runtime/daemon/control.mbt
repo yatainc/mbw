@@ -393,44 +393,38 @@ fn control_get_item(rt : AgentRuntime, name : String) -> String {
     Some(e) => e
     None => return "ERROR item not found: \{name}"
   }
-  let mut out : String = ""
-  out = out + "id: \{entry.id}\n"
-  let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
-  let display_name = match plain_name {
+  // decrypt a field, "-" when absent/undecryptable
+  let dash = (field : String?) => {
+    match decrypt_cipher_field(vault_keys, entry, field) {
+      Some(v) => v
+      None => "-"
+    }
+  }
+  // the plain name falls back to the raw (encrypted) name
+  let name_line = match
+    decrypt_cipher_field(vault_keys, entry, Some(entry.name)) {
     Some(p) => p
     None => entry.name
   }
-  out = out + "name: \{display_name}\n"
-  out = out + "type: \{entry.cipher_type}\n"
+  let lines : Array[String] = [
+    "id: \{entry.id}",
+    "name: \{name_line}",
+    "type: \{entry.cipher_type}",
+  ]
   if entry.cipher_type == 1 {
-    let u = decrypt_cipher_field(vault_keys, entry, entry.login_username)
-    let u_str : String = match u {
-      Some(v) => v
-      None => "-"
-    }
-    out = out + "username: \{u_str}\n"
-    let p = decrypt_cipher_field(vault_keys, entry, entry.login_password)
-    let p_str : String = match p {
-      Some(v) => v
-      None => "-"
-    }
-    out = out + "password: \{p_str}\n"
+    lines.push("username: \{dash(entry.login_username)}")
+    lines.push("password: \{dash(entry.login_password)}")
   }
   if entry.cipher_type == 5 {
-    let pk = decrypt_cipher_field(vault_keys, entry, entry.ssh_public_key)
-    let pk_str : String = match pk {
-      Some(v) => v
-      None => "-"
-    }
-    out = out + "pubkey: \{pk_str}\n"
+    lines.push("pubkey: \{dash(entry.ssh_public_key)}")
   }
-  let n = decrypt_cipher_field(vault_keys, entry, entry.note)
-  if n is Some(note_text) {
-    out = out + "note: \{note_text}\n"
+  match decrypt_cipher_field(vault_keys, entry, entry.note) {
+    Some(note_text) => lines.push("note: \{note_text}")
+    None => ()
   }
   // R6-2: audit the result (GET was returning secrets without audit)
   audit_secret_result(rt, name, ReadSecret, "ok")
-  out
+  lines.join("\n") + "\n"
 }
 
 ///|
@@ -463,21 +457,10 @@ fn decrypt_cipher_field(
 ///|
 /// Split a line into the first word and the rest.
 fn split_first_word(line : String) -> (String, String) {
-  let b = @utf8.encode(line)
-  let mut i = 0
-  while i < b.length() && b[i] != b' ' {
-    i = i + 1
+  match line.split_once(" ") {
+    Some((word, rest)) => (word.to_owned(), rest.to_owned())
+    None => (line, "")
   }
-  let word : String = @utf8.decode(b[0:i]) catch { _ => line }
-  let rest : String = if i < b.length() {
-    // skip the space
-    @utf8.decode(b[i + 1:]) catch {
-      _ => ""
-    }
-  } else {
-    ""
-  }
-  (word, rest)
 }
 
 ///|

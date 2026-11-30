@@ -72,13 +72,7 @@ pub fn hotp(secret : Bytes, counter : UInt64, digits : Int32) -> String {
   }
   let code = binary % modulus
   // zero-pad to digits
-  let code_str = code.to_string()
-  let mut result = ""
-  let pad = digits - code_str.length()
-  for i = 0; i < pad; i = i + 1 {
-    result = result + "0"
-  }
-  result + code_str
+  code.to_string().pad_start(digits, '0')
 }
 
 ///|
@@ -134,100 +128,58 @@ pub struct TotpParams {
 }
 
 ///|
-pub fn parse_totp_field(value : String) -> TotpParams raise TotpError {
-  let b = @utf8.encode(value)
-  // check for otpauth:// prefix
-  if b.length() >= 10 &&
-    b[0] == b'o' &&
-    b[1] == b't' &&
-    b[2] == b'p' &&
-    b[3] == b'a' &&
-    b[4] == b'u' &&
-    b[5] == b't' &&
-    b[6] == b'h' &&
-    b[7] == b':' &&
-    b[8] == b'/' &&
-    b[9] == b'/' {
-    // parse query parameters
-    let mut secret : String? = None
-    let mut digits : Int32 = 6
-    let mut period : UInt64 = 30UL
-    // find '?' and split on '&'
-    let query_start = {
-      let mut q = -1
-      for i = 0; i < b.length(); i = i + 1 {
-        if b[i] == b'?' {
-          q = i + 1
-          break
-        }
-      }
-      q
-    }
-    if query_start < 0 {
-      raise BadBase32("otpauth url without query")
-    }
-    // parse key=value pairs
-    let mut i = query_start
-    while i < b.length() {
-      // find '='
-      let mut eq = -1
-      for j = i; j < b.length(); j = j + 1 {
-        if b[j] == b'=' {
-          eq = j
-          break
-        }
-      }
-      if eq < 0 {
-        break // no more pairs
-      }
-      // find '&' or end
-      let mut amp = b.length()
-      for j = eq + 1; j < b.length(); j = j + 1 {
-        if b[j] == b'&' {
-          amp = j
-          break
-        }
-      }
-      let key : String = @utf8.decode(b[i:eq]) catch { _ => "" }
-      let val : String = @utf8.decode(b[eq + 1:amp]) catch { _ => "" }
-      if key == "secret" {
-        secret = Some(val)
-      } else if key == "digits" {
-        // manual int parse
-        let vb = @utf8.encode(val)
-        let mut d = 0
-        for j = 0; j < vb.length(); j = j + 1 {
-          if vb[j] >= b'0' && vb[j] <= b'9' {
-            d = d * 10 + (vb[j] - b'0').to_int()
-          }
-        }
-        if d > 0 && d <= 9 {
-          digits = d
-        }
-      } else if key == "period" {
-        // manual uint64 parse
-        let pb = @utf8.encode(val)
-        let mut p : UInt64 = 0UL
-        for j = 0; j < pb.length(); j = j + 1 {
-          if pb[j] >= b'0' && pb[j] <= b'9' {
-            p = p * 10UL + (pb[j] - b'0').to_uint64()
-          }
-        }
-        if p > 0UL {
-          period = p
-        }
-      }
-      i = amp + 1
-    }
-    let s = match secret {
-      Some(s) => s
-      None => raise BadBase32("otpauth url without secret")
-    }
-    { secret: base32_decode(s), digits, period, }
+/// Parse a decimal digit string ("6"/"8"); returns None on junk.
+fn parse_digits(v : StringView) -> Int32? {
+  let n = @string.parse_int(v) catch { _ => return None }
+  if n > 0 && n <= 9 {
+    Some(n)
   } else {
-    // raw base32 secret
-    { secret: base32_decode(value), digits: 6, period: 30UL, }
+    None
   }
+}
+
+///|
+/// Parse a decimal u64 ("30"/"60"); returns None on junk.
+fn parse_period(v : StringView) -> UInt64? {
+  let n = @string.parse_uint64(v) catch { _ => return None }
+  if n > 0UL {
+    Some(n)
+  } else {
+    None
+  }
+}
+
+///|
+pub fn parse_totp_field(value : String) -> TotpParams raise TotpError {
+  if !value.has_prefix("otpauth://") {
+    // raw base32 secret
+    return { secret: base32_decode(value), digits: 6, period: 30UL, }
+  }
+  // otpauth:// URI: parse the query parameters
+  let query = match value.split_once("?") {
+    Some((_, q)) => q
+    None => raise BadBase32("otpauth url without query")
+  }
+  let mut secret : String? = None
+  let mut digits : Int32 = 6
+  let mut period : UInt64 = 30UL
+  for pair in query.split("&") {
+    let (k, v) = match pair.split_once("=") {
+      Some(kv) => kv
+      None => continue
+    }
+    match k {
+      "secret" => secret = Some(v.to_owned())
+      "digits" => if parse_digits(v) is Some(d) { digits = d }
+      "period" => if parse_period(v) is Some(p) { period = p }
+      _ => ()
+    }
+  }
+  let s = match secret {
+    Some(s) => s
+    None => raise BadBase32("otpauth url without secret")
+  }
+  { secret: base32_decode(s), digits, period, }
 }
 
 ///|

@@ -9,7 +9,6 @@ import {
   "mbw/mbw/src/ssh/agent",
   "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/runtime/daemon",
-  "mbw/mbw/src/runtime/policy",
   "mbw/mbw/src/ssh/keys",
   "mbw/mbw/src/ssh/msg",
   "mbw/mbw/src/ssh/uds",

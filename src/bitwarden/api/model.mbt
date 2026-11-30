@@ -23,7 +23,7 @@ fn field(j : Json, keys : Array[String]) -> Json? {
     for k in keys {
       match obj.get(k) {
         Some(v) => return Some(v)
-        None => continue
+        None => ()
       }
     }
     None
@@ -35,8 +35,8 @@ fn field(j : Json, keys : Array[String]) -> Json? {
 ///|
 fn int_field(j : Json, keys : Array[String]) -> Int32? {
   match field(j, keys) {
-    Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
-    None => None
+    Some(Number(n, ..)) => Some(n.to_int())
+    _ => None
   }
 }
 
@@ -45,8 +45,8 @@ fn int_field(j : Json, keys : Array[String]) -> Int32? {
 ///|
 fn string_field(j : Json, keys : Array[String]) -> String? {
   match field(j, keys) {
-    Some(v) => if v is String(s) { Some(s) } else { None }
-    None => None
+    Some(String(s)) => Some(s)
+    _ => None
   }
 }
 

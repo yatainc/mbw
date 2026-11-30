@@ -137,36 +137,18 @@ pub(all) struct AuditLog {
   events : Array[AuditEvent]
   mut seq : Int32
   /// Path to the persistent log file (None = in-memory only, for tests).
-  log_path : String?
 }
 
 ///|
 pub fn AuditLog::new() -> AuditLog {
-  { events: [], seq: 0, log_path: None, }
+  { events: [], seq: 0, }
 }
 
 ///| High-2 fix: create an AuditLog with disk persistence.
 
 ///|
-/// Writes to ~/.local/state/mbw/audit.log (0600, append-only).
-pub fn AuditLog::with_disk() -> AuditLog {
-  let path = get_audit_log_path()
-  // Use @fs if available in this async context, otherwise fall back to new()
-  // For now: return new() — the disk write happens in the daemon layer
-  // via audit_to_disk() (which has async context).
-  // TODO: wire in mbw-agent main.mbt
-  ignore(path)
-  { events: [], seq: 0, log_path: None, }
-}
 
 ///|
-fn get_audit_log_path() -> String {
-  let home = match @env.get_env_var("HOME") {
-    Some(h) => h
-    None => "."
-  }
-  home + "/.local/state/mbw/audit.log"
-}
 
 ///|
 
@@ -192,11 +174,6 @@ pub fn AuditLog::record(
     result,
   }
   self.events.push(ev)
-  // High-2 fix: persist to disk
-  match self.log_path {
-    Some(_path) => () // TODO P2E: implement async disk write from daemon
-    None => ()
-  }
   ev
 }
 

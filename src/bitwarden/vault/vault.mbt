@@ -41,16 +41,6 @@ pub suberror VaultError {
 }
 
 ///|
-/// Slice a range of bytes into an owned copy.
-fn slice_bytes(b : Bytes, from : Int32, len : Int32) -> Bytes {
-  let a : Array[Byte] = []
-  for i = from; i < from + len; i = i + 1 {
-    a.push(b[i])
-  }
-  Bytes::from_array(a)
-}
-
-///|
 /// Split a 64-byte blob into a key set.
 pub fn keyset_from_bytes(data : Bytes) -> KeySet raise VaultError {
   if data.length() != 64 {
@@ -58,7 +48,7 @@ pub fn keyset_from_bytes(data : Bytes) -> KeySet raise VaultError {
       "symmetric key material must be 64 bytes, got \{data.length()}",
     )
   }
-  { enc_key: slice_bytes(data, 0, 32), mac_key: slice_bytes(data, 32, 32), }
+  { enc_key: data[0:32].to_owned(), mac_key: data[32:64].to_owned(), }
 }
 
 ///|
