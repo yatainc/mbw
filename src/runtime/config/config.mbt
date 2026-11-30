@@ -181,3 +181,11 @@ pub fn default_ssh_socket_path(home : String) -> String {
 pub fn default_control_socket_path(home : String) -> String {
   home + "/.config/mbw/control.sock"
 }
+
+///| L-R3-16: Resolve HOME once, shared by all binaries.
+
+///|
+/// Returns None if HOME is not set (safer than "." fallback).
+pub fn home_dir() -> String? {
+  @env.get_env_var("HOME")
+}

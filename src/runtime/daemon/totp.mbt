@@ -268,3 +268,36 @@ test "parse_totp_field: otpauth without secret" {
   }
   assert_eq(result, false) // should raise
 }
+
+///|
+test "base32 lowercase input" {
+  let decoded = base32_decode("jbswy3dp") catch { _ => fail("decode failed") }
+  assert_eq(decoded, @utf8.encode("Hello"))
+}
+
+///|
+test "base32 with padding and whitespace" {
+  let decoded = base32_decode("JBSW Y3DP====") catch {
+    _ => fail("decode failed")
+  }
+  assert_eq(decoded, @utf8.encode("Hello"))
+}
+
+///|
+test "base32 empty string" {
+  let decoded = base32_decode("") catch { _ => fail("decode failed") }
+  assert_eq(decoded, b"")
+}
+
+///|
+test "totp period boundary" {
+  let secret = @utf8.encode("12345678901234567890")
+  // T=0 → counter=0
+  assert_eq(totp(secret, 0UL), "755224")
+  // T=29 → still counter=0
+  assert_eq(totp(secret, 29UL), "755224")
+  // T=30 → counter=1
+  assert_eq(totp(secret, 30UL), "287082")
+  // T=59 → still counter=1
+  assert_eq(totp(secret, 59UL), "287082")
+}

@@ -199,16 +199,15 @@ pub async fn handle_agent_control(
 fn control_status(rt : AgentRuntime) -> String {
   if rt.daemon.locked {
     "locked"
+  } else if rt.dev_mode {
+    // L-R3-14: don't compute items in dev mode
+    "unlocked \{rt.store.entries.length()} dev keys"
   } else {
     let items = match rt.sync {
       Some(s) => s.cipher_entries.length()
       None => 0
     }
-    if rt.dev_mode {
-      "unlocked \{rt.store.entries.length()} dev keys"
-    } else {
-      "unlocked \{rt.encrypted_keys.length()} keys \{items} items"
-    }
+    "unlocked \{rt.encrypted_keys.length()} keys \{items} items"
   }
 }
 
