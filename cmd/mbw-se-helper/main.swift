@@ -1,10 +1,10 @@
 // mbw-se-helper — Secure Enclave + Touch ID helper for mbw
 //
-// Communication: stdin/stdout, base64 payloads, one operation per invocation.
+// Communication: base64 via command-line arguments and stdout.
 // Protocol:
-//   generate            -> outputs base64(public_key_dataRepresentation) + "\n"
-//   wrap <b64_pubkey>   -> reads base64(plaintext) from stdin, outputs base64(ciphertext) + "\n"
-//   unwrap              -> reads base64(ciphertext) from stdin, outputs base64(plaintext) + "\n"
+//   generate                      -> outputs base64(public_key) + "\n"
+//   wrap <b64_pubkey> <b64_plain> -> outputs base64(ciphertext) + "\n"
+//   unwrap <b64_ciphertext>       -> outputs base64(plaintext) + "\n"
 //
 // The SE private key is stored in the Keychain with kSecAccessControlBiometryCurrentSet.
 // Unwrap triggers Touch ID.
@@ -13,6 +13,8 @@
 //   - Hardened Runtime + Library Validation required (Info.plist / codesign)
 //   - Plaintext is zeroized after use
 //   - Single-purpose binary (minimal TCB)
+//   - Ciphertext is passed via argv (it's encrypted — not sensitive)
+//   - Plaintext output goes via stdout pipe (kernel-managed)
 //
 // Build (on Mac):
 //   swiftc -O -o mbw-se-helper main.swift
@@ -32,22 +34,6 @@ let keyLabel = "mbw-user-key-wrap"
 /// Zero a mutable byte buffer after use.
 func zero(_ data: inout [UInt8]) {
     for i in data.indices { data[i] = 0 }
-}
-
-/// Read all stdin as bytes, zeroing the result buffer after the closure returns.
-func withStdinBytes<T>(_ body: (inout [UInt8]) throws -> T) rethrows -> T {
-    var input = FileHandle.standardInput.readDataToEndOfFile()
-    defer {
-        // Zero the Data's underlying buffer before releasing
-        let count = input.count
-        _ = input.withUnsafeMutableBytes { ptr in
-            memset(ptr.baseAddress, 0, count)
-            return 0
-        }
-    }
-    var bytes = [UInt8](input)
-    defer { zero(&bytes) }
-    return try body(&bytes)
 }
 
 // MARK: - SE Key Management
@@ -150,9 +136,13 @@ func opGenerate() -> Int32 {
     return 0
 }
 
-func opWrap(publicKeyB64: String) -> Int32 {
+func opWrap(publicKeyB64: String, plaintextB64: String) -> Int32 {
     guard let publicKeyRaw = Data(base64Encoded: publicKeyB64) else {
         FileHandle.standardError.write("wrap: invalid public key b64".data(using: .utf8)!)
+        return 1
+    }
+    guard let plaintext = Data(base64Encoded: plaintextB64) else {
+        FileHandle.standardError.write("wrap: invalid plaintext b64".data(using: .utf8)!)
         return 1
     }
 
@@ -168,21 +158,6 @@ func opWrap(publicKeyB64: String) -> Int32 {
         if let err = error?.takeRetainedValue() {
             FileHandle.standardError.write("wrap: invalid public key \(err)".data(using: .utf8)!)
         }
-        return 1
-    }
-
-    // Read plaintext from stdin
-    let plaintext: Data
-    do {
-        plaintext = try withStdinBytes { bytes -> Data in
-            guard let decoded = Data(base64Encoded: Data(bytes)) else {
-                throw NSError(domain: "wrap", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "invalid plaintext b64"])
-            }
-            return decoded
-        }
-    } catch {
-        FileHandle.standardError.write("wrap: \(error)".data(using: .utf8)!)
         return 1
     }
 
@@ -203,24 +178,14 @@ func opWrap(publicKeyB64: String) -> Int32 {
     return 0
 }
 
-func opUnwrap() -> Int32 {
-    guard let privateKey = loadSEKey() else {
-        FileHandle.standardError.write("unwrap: SE key not found. Run 'generate' first.".data(using: .utf8)!)
+func opUnwrap(ciphertextB64: String) -> Int32 {
+    guard let ciphertext = Data(base64Encoded: ciphertextB64) else {
+        FileHandle.standardError.write("unwrap: invalid ciphertext b64".data(using: .utf8)!)
         return 1
     }
 
-    // Read ciphertext from stdin
-    let ciphertext: Data
-    do {
-        ciphertext = try withStdinBytes { bytes -> Data in
-            guard let decoded = Data(base64Encoded: Data(bytes)) else {
-                throw NSError(domain: "unwrap", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "invalid ciphertext b64"])
-            }
-            return decoded
-        }
-    } catch {
-        FileHandle.standardError.write("unwrap: \(error)".data(using: .utf8)!)
+    guard let privateKey = loadSEKey() else {
+        FileHandle.standardError.write("unwrap: SE key not found. Run 'generate' first.".data(using: .utf8)!)
         return 1
     }
 
@@ -262,7 +227,7 @@ func base64(_ data: Data) -> String {
 let args = CommandLine.arguments
 guard args.count >= 2 else {
     FileHandle.standardError.write(
-        "usage: mbw-se-helper <generate|wrap|unwrap> [args]\n  generate           — create SE key pair, print public key\n  wrap <b64_pubkey>  — read b64(plaintext) from stdin, print b64(ciphertext)\n  unwrap             — read b64(ciphertext) from stdin, print b64(plaintext) [Touch ID]"
+        "usage: mbw-se-helper <generate|wrap|unwrap> [args]\n  generate                      — create SE key pair, print public key\n  wrap <b64_pubkey> <b64_plain> — encrypt, print b64(ciphertext)\n  unwrap <b64_ciphertext>       — decrypt, print b64(plaintext) [Touch ID]"
             .data(using: .utf8)!
     )
     exit(1)
@@ -275,14 +240,19 @@ switch command {
 case "generate":
     exitCode = opGenerate()
 case "wrap":
-    guard args.count >= 3 else {
-        FileHandle.standardError.write("wrap: missing public key".data(using: .utf8)!)
+    guard args.count >= 4 else {
+        FileHandle.standardError.write("wrap: need <b64_pubkey> <b64_plain>".data(using: .utf8)!)
         exitCode = 1
         break
     }
-    exitCode = opWrap(publicKeyB64: args[2])
+    exitCode = opWrap(publicKeyB64: args[2], plaintextB64: args[3])
 case "unwrap":
-    exitCode = opUnwrap()
+    guard args.count >= 3 else {
+        FileHandle.standardError.write("unwrap: need <b64_ciphertext>".data(using: .utf8)!)
+        exitCode = 1
+        break
+    }
+    exitCode = opUnwrap(ciphertextB64: args[2])
 default:
     FileHandle.standardError.write("unknown command: \(command)".data(using: .utf8)!)
     exitCode = 1
