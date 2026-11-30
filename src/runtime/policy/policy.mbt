@@ -88,7 +88,7 @@ pub(all) struct AuditEvent {
   ///| Monotonic event number.
   seq : Int
   ///| Milliseconds since epoch (approximate).
-  timestamp : Int
+  timestamp : Int64
   ///| The key fingerprint (or "-" for non-key operations).
   key : String
   ///| "list" | "sign" | "approve" | "reject" | "unlock" | "lock"
@@ -120,7 +120,7 @@ pub fn AuditLog::record(
   self.seq = self.seq + 1
   let ev = {
     seq: self.seq,
-    timestamp: @env.now().to_int(),
+    timestamp: @env.now().to_int64(),
     key,
     action,
     approval,

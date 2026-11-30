@@ -14,7 +14,7 @@ pub fn reset_request_counter() -> Unit
 #derive(@debug.Debug)
 pub(all) struct AuditEvent {
   seq : Int32
-  timestamp : Int32
+  timestamp : Int64
   key : String
   action : String
   approval : String

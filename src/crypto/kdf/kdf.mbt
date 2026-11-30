@@ -134,10 +134,25 @@ pub fn derive_keys(
       @pbkdf2.key(pw, salt, sha256, rounds=iterations, len=32)
     }
     Argon2id(memory_mib, iterations, parallelism) => {
+      // K-1 fix: iterations must be >= 1 (prevents abort — mooncrypt's
+      // Params::new guards passes >= 1 with abort, not raise)
+      if iterations < 1 {
+        raise ZeroIterations
+      }
       if memory_mib < 1 ||
         parallelism < 1 ||
         memory_mib * 1024 < 8 * parallelism {
         raise Argon2ParamsTooSmall
+      }
+      // M2 fix: upper bounds (DoS protection from malicious servers)
+      if memory_mib > 2048 {
+        raise Argon2ParamsTooLarge("memory: \{memory_mib} MiB (max 2048)")
+      }
+      if iterations > 10_000_000 {
+        raise Argon2ParamsTooLarge("iterations: \{iterations} (max 10000000)")
+      }
+      if parallelism > 64 {
+        raise Argon2ParamsTooLarge("parallelism: \{parallelism} (max 64)")
       }
       // rbw: salt = SHA256(lowercased email)
       let argon_salt = @sha2.hash(salt, kind=@sha2.Kind::Sha256)

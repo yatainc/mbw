@@ -12,7 +12,7 @@ pub(all) struct DaemonState {
   ///| Milliseconds since epoch when the vault was unlocked (0 = never).
   ///| M4 fix: @env.now() returns ms, not seconds. lock_timeout is in
   ///| seconds, so we compare with lock_timeout * 1000.
-  mut unlocked_at : Int
+  mut unlocked_at : Int64
   ///| Lock timeout in seconds (0 = never auto-lock).
   lock_timeout : Int
   ///| The policy.
@@ -42,7 +42,7 @@ pub fn DaemonState::unlock(
   self.vault_keys = Some(vault_keys)
   self.ssh_keys = ssh_keys
   self.locked = false
-  self.unlocked_at = @env.now().to_int() // milliseconds
+  self.unlocked_at = @env.now().to_int64()
   let _ = self.audit.record("-", "unlock", "system", "ok")
 }
 
@@ -59,9 +59,11 @@ pub fn DaemonState::check_timeout(self : DaemonState) -> Unit {
   if self.locked || self.lock_timeout == 0 {
     return
   }
-  let now_ms = @env.now().to_int()
-  let elapsed_ms = now_ms - self.unlocked_at
-  let timeout_ms = self.lock_timeout * 1000
+  // S-1 fix: use Int64 to avoid Int32 overflow for large lock_timeouts
+  // (e.g. lock_timeout=2592000 (30 days) * 1000 = 2.592e9 > Int32 max)
+  let now_ms : Int64 = @env.now().to_int64()
+  let elapsed_ms : Int64 = now_ms - self.unlocked_at
+  let timeout_ms : Int64 = self.lock_timeout.to_int64() * 1000L
   if elapsed_ms > timeout_ms {
     self.lock()
   }

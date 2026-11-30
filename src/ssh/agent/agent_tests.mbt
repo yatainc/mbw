@@ -73,3 +73,59 @@ test "handle_request: SignRequest with valid key returns signature" {
 }
 
 
+
+test "handle_request_with_policy: auto-approve sign with audit" {
+  @policy.reset_request_counter()
+  let store = test_store()
+  let policy = @policy.Policy::new()
+  policy.allow("*", "sign") // auto-approve all signs
+  let audit = @policy.AuditLog::new()
+
+  // Get the key blob
+  let keys = store.identities()
+  let key_blob = keys[0].0
+
+  let w = @wire.WireBuf::new()
+  w.write_byte(13)
+  w.write_string(key_blob)
+  w.write_string(b"policy-test-data")
+  w.write_u32(0U)
+
+  let resp = handle_request_with_policy(store, policy, audit, w.bytes())
+  match resp {
+    SignResponse(sig) => {
+      assert_eq(sig.length() > 0, true)
+      // Verify the audit log has the sign record
+      assert_eq(audit.events.length(), 1)
+      let ev = audit.events[0]
+      assert_eq(ev.action, "sign")
+      assert_eq(ev.approval, "auto")
+      assert_eq(ev.result, "ok")
+    }
+    _ => fail("expected SignResponse")
+  }
+}
+
+test "handle_request_with_policy: deny without matching policy" {
+  @policy.reset_request_counter()
+  let store = test_store()
+  let policy = @policy.Policy::new() // empty — no rules
+  let audit = @policy.AuditLog::new()
+
+  let keys = store.identities()
+  let key_blob = keys[0].0
+
+  let w = @wire.WireBuf::new()
+  w.write_byte(13)
+  w.write_string(key_blob)
+  w.write_string(b"denied-data")
+  w.write_u32(0U)
+
+  let resp = handle_request_with_policy(store, policy, audit, w.bytes())
+  assert_eq(resp is Failure, true)
+  // Audit should record the denial
+  assert_eq(audit.events.length(), 1)
+  let ev = audit.events[0]
+  assert_eq(ev.action, "sign")
+  assert_eq(ev.result, "denied")
+}

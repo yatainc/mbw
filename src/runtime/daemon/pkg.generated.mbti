@@ -23,7 +23,7 @@ pub(all) struct DaemonState {
   mut locked : Bool
   mut vault_keys : @vault.VaultKeys?
   mut ssh_keys : Array[VaultKey]
-  mut unlocked_at : Int32
+  mut unlocked_at : Int64
   lock_timeout : Int32
   policy : @policy.Policy
   audit : @policy.AuditLog
