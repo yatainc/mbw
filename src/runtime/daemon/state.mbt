@@ -42,7 +42,7 @@ pub fn DaemonState::unlock(
   self.vault_keys = Some(vault_keys)
   self.ssh_keys = ssh_keys
   self.locked = false
-  self.unlocked_at = @env.now().to_int64()
+  self.unlocked_at = @env.now().reinterpret_as_int64()
   let _ = self.audit.record("-", "unlock", "system", "ok")
 }
 
@@ -61,7 +61,7 @@ pub fn DaemonState::check_timeout(self : DaemonState) -> Unit {
   }
   // S-1 fix: use Int64 to avoid Int32 overflow for large lock_timeouts
   // (e.g. lock_timeout=2592000 (30 days) * 1000 = 2.592e9 > Int32 max)
-  let now_ms : Int64 = @env.now().to_int64()
+  let now_ms : Int64 = @env.now().reinterpret_as_int64()
   let elapsed_ms : Int64 = now_ms - self.unlocked_at
   let timeout_ms : Int64 = self.lock_timeout.to_int64() * 1000L
   if elapsed_ms > timeout_ms {

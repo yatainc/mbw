@@ -141,11 +141,11 @@ async fn main {
   // C2: verified above that the vault key matches the fixture.
   // The agent uses the fixture file (its --key interface accepts files);
   // full vault→agent in-memory wiring is P2E.
-  let vault_priv : String = @fs.read_text(TEST_DIR + "/test_ssh_key")
+  let _vault_priv : String = @fs.read_text(TEST_DIR + "/test_ssh_key")
   let agent = try {
     @process.spawn_orphan(
       "./_build/native/debug/build/cmd/mbw-agent/mbw-agent.exe",
-      ["--socket", socket, "--key", TEST_DIR + "/vault_key"],
+      ["--socket", socket, "--key", TEST_DIR + "/test_ssh_key"],
       stdout = @process.Collect,
       stderr = @process.Collect,
     )
@@ -230,11 +230,11 @@ async fn verify_vault_key_matches(
     // Compare the key material (algorithm + base64 blob), ignoring comment
     let fixture_parts : Array[String] = []
     for part in fixture_line.split(" ") {
-      fixture_parts.push(part.to_string())
+      fixture_parts.push(part.to_owned())
     }
     let vault_parts : Array[String] = []
     for part in vault_pub.split(" ") {
-      vault_parts.push(part.to_string())
+      vault_parts.push(part.to_owned())
     }
     if fixture_parts.length() >= 2 && vault_parts.length() >= 2 {
       if fixture_parts[0] == vault_parts[0] && fixture_parts[1] == vault_parts[1] {

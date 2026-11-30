@@ -32,6 +32,8 @@ async fn read_frame(
 ///| EOF or protocol violation.
 async fn serve_connection(
   store : @agent.AgentKeyStore,
+  policy : @policy.Policy,
+  audit_log : @policy.AuditLog,
   fd : @types.Fd
 ) -> Unit {
   let stream = try {
@@ -39,12 +41,15 @@ async fn serve_connection(
   } catch {
     _ => return
   }
+  // N-2 fix: always close the stream on exit (prevents fd leak)
+  defer stream.close()
   while true {
     let body = match (read_frame(stream)) {
       Some(b) => b
       None => return
     }
-    let response = @agent.handle_request(store, body)
+    // H2/C-1 fix: use the policy-aware dispatcher (audit + policy check)
+    let response = @agent.handle_request_with_policy(store, policy, audit_log, body)
     let frame = @msg.encode_response(response)
     try {
       stream.write(frame)
@@ -151,8 +156,14 @@ async fn main {
     }
   }
   println("mbw-agent: \{store.entries.length()} key(s) on \{socket_path}")
+
+  // C-1 fix: wire policy and audit into the signing path
+  let policy = @policy.Policy::new()
+  policy.allow("*", "list")
+  policy.allow("*", "sign")
+  let audit_log = @policy.AuditLog::new()
   try {
-    server.serve(20, fd => serve_connection(store, fd))
+    server.serve(20, fd => serve_connection(store, policy, audit_log, fd))
   } catch {
     _ => println("serve exited")
   }

@@ -120,7 +120,7 @@ pub fn AuditLog::record(
   self.seq = self.seq + 1
   let ev = {
     seq: self.seq,
-    timestamp: @env.now().to_int64(),
+    timestamp: @env.now().reinterpret_as_int64(),
     key,
     action,
     approval,

@@ -1,5 +1,4 @@
 import {
-  "moonbitlang/core/encoding/hex",
   "mbw/mbw/src/ssh/keys",
   "mbw/mbw/src/ssh/msg",
   "mbw/mbw/src/ssh/wire",
