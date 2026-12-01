@@ -85,6 +85,10 @@ pub fn sign_rsa(
   let sig = key.sign(data)
   let w = @wire.WireBuf::new()
   w.write_string(@utf8.encode(algo))
-  w.write_mpint(sig)
+  // R9 fix: RFC 4253 6.6 RSA signature is a STRING, not an mpint.
+  // write_mpint prepends 0x00 when top byte >= 0x80 (~1/3 chance),
+  // making the sig 257 bytes instead of 256. OpenSSH rejects with
+  // SSH_ERR_KEY_BITS_MISMATCH.
+  w.write_string(sig)
   w.bytes()
 }
