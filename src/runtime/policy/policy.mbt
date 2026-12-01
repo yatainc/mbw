@@ -147,16 +147,6 @@ pub fn AuditLog::new() -> AuditLog {
 ///| High-2 fix: create an AuditLog with disk persistence.
 
 ///|
-
-///|
-
-///|
-
-///|
-
-///|
-
-///|
 pub fn AuditLog::record(
   self : AuditLog,
   key : String,
@@ -174,6 +164,10 @@ pub fn AuditLog::record(
     result,
   }
   self.events.push(ev)
+  // P1-1: cap events to prevent unbounded memory growth
+  if self.events.length() > 10_000 {
+    ignore(self.events.remove(0))
+  }
   ev
 }
 

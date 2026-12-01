@@ -263,7 +263,7 @@ async fn cli_main() -> Int32 {
               if first {
                 first = false
               } else {
-                println("warning: \{line}")
+                println("\{line}")
               }
             }
             0

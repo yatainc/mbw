@@ -288,6 +288,11 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
 
   // load SSH keys
   let result = load_ssh_keys(sync, vault_keys)
+  // M-2: wipe old session before creating new one
+  match rt.session {
+    Some(s) => s.wipe()
+    None => ()
+  }
   // generate session key + seal SSH keys (Phase D: in-memory encryption)
   let session = SessionKeys::generate() catch {
     _ => return "ERROR unlock: session key generation failed"

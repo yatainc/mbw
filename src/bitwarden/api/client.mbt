@@ -115,48 +115,42 @@ pub fn refresh_grant_body(client_id : String, refresh_token : String) -> String 
 ///|
 /// Percent-encode for form bodies (RFC 3986 unreserved kept).
 pub fn url_encode(s : String) -> String {
+  // E-2 fix: Array+join instead of byte-by-byte String concat (O(n) vs O(n²))
   let b = @utf8.encode(s)
-  let mut out : String = ""
+  let parts : Array[String] = []
   for i = 0; i < b.length(); i = i + 1 {
     let c = b[i]
-    let keep = (c >= b'A' && c <= b'Z') ||
-      (c >= b'a' && c <= b'z') ||
+    if (c >= b'a' && c <= b'z') ||
+      (c >= b'A' && c <= b'Z') ||
       (c >= b'0' && c <= b'9') ||
       c == b'-' ||
-      c == b'_' ||
       c == b'.' ||
-      c == b'~'
-    if keep {
-      out = out + char_of(c)
+      c == b'_' ||
+      c == b'~' {
+      parts.push(@utf8.decode(b[i:i + 1]) catch { _ => "" })
     } else {
-      out = out + "%" + hex2(c)
+      parts.push("%" + hex_byte(c))
     }
   }
-  out
+  parts.join("")
 }
 
 ///|
-fn char_of(c : Byte) -> String {
-  @utf8.decode(Bytes::from_array([c])) catch {
-    _ => ""
-  }
+fn hex_byte(c : Byte) -> String {
+  let hex = "0123456789ABCDEF"
+  let hi = (c.to_int() >> 4) & 0xF
+  let lo = c.to_int() & 0xF
+  let b = @utf8.encode(hex)
+  let h : String = @utf8.decode(b[hi:hi + 1]) catch { _ => "0" }
+  let l : String = @utf8.decode(b[lo:lo + 1]) catch { _ => "0" }
+  h + l
 }
 
 ///|
-fn hex2(c : Byte) -> String {
-  let hi = (c.to_uint() >> 4) & 0xFU
-  let lo = c.to_uint() & 0xFU
-  hex_digit(hi) + hex_digit(lo)
-}
 
 ///|
-fn hex_digit(v : UInt32) -> String {
-  if v < 10U {
-    char_of(b'0' + v.to_byte())
-  } else {
-    char_of(b'A' + (v - 10U).to_byte())
-  }
-}
+
+///|
 
 ///|
 /// POST prelogin and parse the KDF parameters.

@@ -77,34 +77,6 @@ int32_t mbw_uds_listen(const uint8_t* path, int32_t path_len, uint8_t* err_out) 
     return fd;
 }
 
-// Nonblocking accept. Returns:
-//   fd >= 0 : new connection
-//   -1 + err_out = 0  : EAGAIN/EWOULDBUGK — no pending connection (H5)
-//   -1 + err_out = errno : real error
-int32_t mbw_uds_accept(int32_t listener, uint8_t* err_out) {
-    put_errno_zero(err_out);
-    int c = accept4((int)listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (c < 0) {
-        int e = errno;
-        // H5: EAGAIN/EWOULDBLOCK is platform-dependent (Linux=11, macOS=35).
-        // We check symbolically here and return fd=-1 with err_out=0 to signal
-        // "idle" to the MoonBit side, which never sees the raw errno.
-        if (e == EAGAIN || e == EWOULDBLOCK) {
-            put_errno_zero(err_out);
-            return -1;
-        }
-        // F4: transient errors that should be retried, not fatal
-        if (e == EMFILE || e == ENFILE || e == ENOBUFS || e == ENOMEM ||
-            e == ECONNABORTED || e == EINTR) {
-            put_errno_zero(err_out);
-            return -1; // treat as idle — the poll loop will retry
-        }
-        put_errno(err_out, e);
-        return -1;
-    }
-    return c;
-}
-
 // Blocking connect (client side).
 int32_t mbw_uds_connect(const uint8_t* path, int32_t path_len, uint8_t* err_out) {
     put_errno_zero(err_out);
