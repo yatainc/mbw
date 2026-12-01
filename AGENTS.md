@@ -260,3 +260,13 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   - 未修正(High-2): 監査ログのディスク永続化はまだスタブ。
   - 教訓: コミットメッセージのセキュリティ主張はコード+テストで
     検証可能な形に限定すること。
+
+- 2026-12-01: **Round 9 — RSA署名エンコーディングバグ修正(flkay test根因)**。
+  9回目の敵対的監査でsign_verifyのRSA失敗(~1/3確率)の根因を特定:
+  - sign_rsaがwrite_mpint()を使用(RFC 4251 mpint: 先頭バイト≥0x80で0x00前置)
+  - RFC 4253 §6.6ではRSA署名はplain string(0x00前置なし)を要求
+  → 署名が256→257バイトになり、OpenSSHがSSH_ERR_KEY_BITS_MISMATCHで拒否
+  修正: write_mpint(sig) → write_string(sig) — 1行変更
+  検証: sign_verify 10/10 PASS(修正前: ~1/3失敗)
+  このバグは8ラウンドの監査を「flaky test」として通過していた。
+  Round 9のエージェントが根因調査したことで初めて発見。
