@@ -185,6 +185,3 @@ pub fn default_control_socket_path(home : String) -> String {
 
 ///|
 /// Returns None if HOME is not set (safer than "." fallback).
-pub fn home_dir() -> String? {
-  @env.get_env_var("HOME")
-}

@@ -12,8 +12,6 @@ pub fn default_control_socket_path(String) -> String
 
 pub fn default_ssh_socket_path(String) -> String
 
-pub fn home_dir() -> String?
-
 pub fn parse_config(@json.Json) -> Config raise ConfigError
 
 pub async fn read_password(String?, String?) -> String raise ConfigError

@@ -16,11 +16,11 @@
 
 ///|   UNLOCK <password>   → "ok" | "ERROR <reason>"
 
-///|   PASSWORD <name>     → plaintext password (1 line) | "ERROR not found"
+///|   PASSWORD <name>     → plaintext password (1 line)
 
 ///|   USERNAME <name>     → username (1 line) | "ERROR not found"
 
-///|   TOTP <name>         → "ERROR not implemented" (TOTP generation TBD)
+///|   TOTP <name>         → 6-digit code (RFC 6238 + otpauth URI)
 
 ///|   NOTE <name>         → note text (multi-line) | "ERROR not found"
 

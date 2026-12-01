@@ -59,10 +59,6 @@ async fn se_helper_path() -> String? {
 }
 
 ///|
-/// Check if the SE helper is available.
-pub async fn se_helper_available() -> Bool {
-  se_helper_path() is Some(_)
-}
 
 ///| Run the helper with args and return trimmed stdout (M-2 fix:
 
@@ -110,6 +106,3 @@ pub async fn se_wrap(plaintext : Bytes, public_key_b64 : String) -> String? {
 
 ///|
 /// Generate a new SE key pair (macOS).
-pub async fn se_generate() -> String? {
-  run_helper(["generate"])
-}

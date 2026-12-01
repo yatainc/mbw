@@ -2,10 +2,6 @@
 package "mbw/mbw/src/runtime/biometry"
 
 // Values
-pub async fn se_generate() -> String?
-
-pub async fn se_helper_available() -> Bool
-
 pub async fn se_unwrap(String) -> Bytes?
 
 pub async fn se_wrap(Bytes, String) -> String?
