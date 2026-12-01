@@ -135,6 +135,3 @@ pub fn encode_response(resp : AgentResponse) -> Bytes {
 
 ///|
 /// The whole message as bytes, for transcript tests.
-pub fn AgentResponse::to_wire(self : AgentResponse) -> Bytes {
-  encode_response(self)
-}

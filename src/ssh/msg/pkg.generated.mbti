@@ -36,7 +36,6 @@ pub(all) enum AgentResponse {
   SignResponse(Bytes)
   Failure
 }
-pub fn AgentResponse::to_wire(Self) -> Bytes
 
 // Type aliases
 
