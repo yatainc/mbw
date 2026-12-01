@@ -1,4 +1,8 @@
-///| Biometry interface (Phase C).
+///| Biometry interface (Phase C — NOT yet wired to UNLOCK).
+
+///| The se_unwrap/se_wrap functions exist but are not called from
+
+///| any production path. Wiring is P2E (Mac). See AGENTS.md.
 
 ///|
 

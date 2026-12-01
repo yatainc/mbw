@@ -1,8 +1,8 @@
-///| Extended control protocol for the mbw-agent daemon (Phase A).
+///| Control protocol for the mbw-agent daemon.
 
-///| Line-based over UDS. Each command is one line; the response is
+///| Length-prefixed framing (M-R3-8): request and response both use
 
-///| one or more lines, terminated by a blank line or EOF.
+///| "<decimal_length>\n<body>" format. See H-7/R7 for history.
 
 ///|
 

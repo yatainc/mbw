@@ -33,8 +33,6 @@ pub fn totp_with_period(Bytes, UInt64, UInt64, digits? : Int32) -> String
 
 pub fn unseal_key(SessionKeys, SealedSshKey) -> @keys.SshPrivateKey raise SealError
 
-pub fn wipe_bytes(Bytes) -> Bytes
-
 // Errors
 pub suberror SealError {
   KeyError(String)

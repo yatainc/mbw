@@ -129,14 +129,13 @@ pub(all) struct AuditEvent {
   result : String
 }
 
-///| Append-only audit log. In production this writes to
+///| Audit log (in-memory, capped at 10,000 events).
 
 ///|
-/// ~/.local/state/mbw/audit.log; in tests it's in-memory.
+/// Disk persistence is a P2E item — see AGENTS.md Round 5/6/8.
 pub(all) struct AuditLog {
   events : Array[AuditEvent]
   mut seq : Int32
-  /// Path to the persistent log file (None = in-memory only, for tests).
 }
 
 ///|
@@ -144,9 +143,8 @@ pub fn AuditLog::new() -> AuditLog {
   { events: [], seq: 0, }
 }
 
-///| High-2 fix: create an AuditLog with disk persistence.
-
 ///|
+/// Record an audit event. Events are capped at 10,000 (FIFO).
 pub fn AuditLog::record(
   self : AuditLog,
   key : String,
