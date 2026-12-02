@@ -57,7 +57,7 @@ pub fn sign_ed25519(seed : Bytes, data : Bytes) -> Bytes raise SignError {
 ///| algorithm selected by the agent flags; returns the SSH signature blob:
 
 ///|
-/// `string(algo) + mpint(sig)`.
+/// `string(algo) + string(sig)` (R9: string, not mpint).
 pub fn sign_rsa(
   n : Bytes,
   e : Bytes,

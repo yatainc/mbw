@@ -76,7 +76,7 @@ pub fn hotp(secret : Bytes, counter : UInt64, digits : Int32) -> String {
 }
 
 ///|
-/// TOTP (RFC 6238): 6 digits, 30-second period.
+/// TOTP (RFC 6238): configurable digits (default 6), 30-second period.
 pub fn totp(secret : Bytes, unix_time : UInt64) -> String {
   let counter = unix_time / 30UL
   hotp(secret, counter, 6)

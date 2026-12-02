@@ -8,7 +8,7 @@
 
 ///|   nonblocking + cloexec `@types.Fd`s
 
-///| - the stub fchmod()s the listener to 0600 (C1 fix — the ONLY access
+///| - the stub chmod()s the listener to 0600 (C1 fix — the ONLY access
 
 ///|   control since there is no peer identification)
 
@@ -98,7 +98,7 @@ pub struct UdsServer {
 ///| is a socket; refuses to delete regular files). The socket is
 
 ///|
-/// fchmod'd to 0600.
+/// chmod'd to 0600.
 pub fn UdsServer::listen(path : String) -> UdsServer raise UdsError {
   if path.length() == 0 || path.length() >= 104 {
     raise BadPath

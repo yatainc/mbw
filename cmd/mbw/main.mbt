@@ -356,10 +356,6 @@ async fn ensure_agent() -> Bool {
     Some(p) => if @fs.exists(p) { Some(p) } else { None }
     None => {
       // Look in common locations
-      let home = match @env.get_env_var("HOME") {
-        Some(h) => h
-        None => "."
-      }
       let candidates : Array[String] = [
         // P0-1 (High-3/C-1): user-writable bin path REMOVED
         // allows master password theft via trojan agent.

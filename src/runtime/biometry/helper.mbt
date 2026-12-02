@@ -103,6 +103,3 @@ pub async fn se_unwrap(encrypted_b64 : String) -> Bytes? {
 pub async fn se_wrap(plaintext : Bytes, public_key_b64 : String) -> String? {
   run_helper(["wrap", public_key_b64, @base64.encode(plaintext)])
 }
-
-///|
-/// Generate a new SE key pair (macOS).

@@ -1,6 +1,6 @@
 ///| JSON configuration + password sources (P1.10). Mirrors the AGENTS.md
 
-///| spec: single JSON file, password via env/file/stdn (pinentry NOT
+///| spec: single JSON file, password via env (MBW_PASSWORD) (pinentry NOT
 
 ///| implemented — bw's --passwordenv/--passwordfile pattern).
 
@@ -162,8 +162,6 @@ pub async fn read_password(
   }
 }
 
-///| C stub: read a line from stdin (returns byte count, 0 on EOF).
-
 ///| Simple synchronous read for CLI password input.
 
 ///| M-R3-6: single source of truth for socket paths.
@@ -180,8 +178,3 @@ pub fn default_ssh_socket_path(home : String) -> String {
 pub fn default_control_socket_path(home : String) -> String {
   home + "/.config/mbw/control.sock"
 }
-
-///| L-R3-16: Resolve HOME once, shared by all binaries.
-
-///|
-/// Returns None if HOME is not set (safer than "." fallback).

@@ -132,6 +132,3 @@ pub fn encode_response(resp : AgentResponse) -> Bytes {
   }
   frame.bytes()
 }
-
-///|
-/// The whole message as bytes, for transcript tests.
