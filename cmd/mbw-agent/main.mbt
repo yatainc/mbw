@@ -4,7 +4,7 @@
 
 ///|   1. SSH agent protocol (SSH_AUTH_SOCK) — signing, key listing
 
-///|   2. Control protocol (line-based) — unlock, lock, status, secrets
+///|   2. Length-prefixed control protocol — unlock, lock, status, secrets
 
 ///|
 
@@ -73,7 +73,6 @@ async fn serve_ssh_connection(
 }
 
 ///|
-/// Serve one control connection: line-based commands.
 async fn serve_control_connection(
   rt : @daemon.AgentRuntime,
   fd : @types.Fd,
@@ -81,14 +80,11 @@ async fn serve_control_connection(
   let stream = @raw_fd.RawFdStream::RawFdStream(fd) catch { _ => return }
   defer stream.close()
   while rt.running {
-    // M-R3-8: length-prefixed request (same as response side)
     let line = match read_request(stream) {
       Some(s) => s
       None => return
     }
     let response = @daemon.handle_agent_control(rt, line)
-    // H-7 fix: length-prefixed response (empty lines in NOTE/GET
-    // content no longer truncate the response at the first \n\n)
     let body = @utf8.encode(response)
     let header = "\{body.length()}\n"
     stream.write(@utf8.encode(header)) catch {
@@ -301,32 +297,19 @@ async fn main {
   println("mbw-agent: stopped")
 }
 
-///| M-R3-8: Read a length-prefixed request from the stream.
-
 ///|
-/// Format: <decimal_length>\n<command_bytes>
 async fn read_request(stream : @raw_fd.RawFdStream) -> String? {
-  let header : Bytes? = stream.read_until(b"\n") catch { _ => None }
-  let hdr = match header {
-    Some(h) => h
-    None => return None
-  }
-  let hdr_str = @utf8.decode(hdr) catch { _ => return None }
-  let hb = @utf8.encode(hdr_str.trim())
-  if hb.length() == 0 || hb.length() > 7 {
+  guard (stream.read_until(b"\n") catch { _ => None }) is Some(hdr) &&
+    hdr.length() <= 8 else {
     return None
   }
-  let mut len = 0
-  for i = 0; i < hb.length(); i = i + 1 {
-    if hb[i] < b'0' || hb[i] > b'9' {
-      return None
-    }
-    len = len * 10 + (hb[i] - b'0').to_int()
+  let len = @string.parse_int(@utf8.decode(hdr).trim()) catch {
+    _ => return None
   }
-  if len < 0 || len > 1048576 {
+  if len < 1 || len > 1048576 {
     return None
   }
-  let body = stream.read_exactly(len) catch { _ => return None }
-  let s : String? = Some(@utf8.decode(body)) catch { _ => None }
-  s
+  Some(@utf8.decode(stream.read_exactly(len))) catch {
+    _ => None
+  }
 }

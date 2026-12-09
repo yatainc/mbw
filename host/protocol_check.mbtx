@@ -16,12 +16,10 @@ async fn main {
     let biometry = @fs.read_text(base + "/src/runtime/biometry/helper.mbt")
 
     assert_true(
-      cli.contains("M-R3-8") &&
-      cli.contains("body.length()") &&
-      cli.contains("stream.write(body)"),
+      cli.contains("body.length()") && cli.contains("stream.write(body)"),
     )
     println("OK: CLI sends length-prefixed requests")
-    assert_true(agent.contains("M-R3-8") && agent.contains("read_request"))
+    assert_true(agent.contains("read_request(stream)") && agent.contains("read_exactly(len)"))
     println("OK: Agent reads length-prefixed requests")
     assert_true(agent.contains("body.length()") && cli.contains("read_exactly"))
     println("OK: Response is length-prefixed")

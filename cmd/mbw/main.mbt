@@ -36,7 +36,7 @@
 
 ///|
 
-///| Communication: control socket (UDS, line-based).
+///| Communication: length-prefixed frames over the control socket.
 
 ///|
 /// Fallback: if the agent is not running, one-shot mode (CI/dev).
@@ -104,8 +104,6 @@ async fn send_control(command : String) -> String? {
   let path = control_socket_path()
   let stream = @uds.uds_connect(path) catch { _ => return None }
   defer stream.close()
-  // M-R3-8: length-prefixed request (supports passwords/names
-  // containing newlines)
   let body = @utf8.encode(command)
   let header = "\{body.length()}\n"
   stream.write(@utf8.encode(header)) catch {
@@ -114,25 +112,12 @@ async fn send_control(command : String) -> String? {
   stream.write(body) catch {
     _ => return None
   }
-  // H-7 fix: length-prefixed response (reads exactly N bytes, no
-  // truncation at internal blank lines in NOTE/GET content)
-  let header : Bytes? = stream.read_until(b"\n") catch { _ => None }
-  let hdr = match header {
-    Some(h) => h
-    None => return None
-  }
-  let hdr_str = @utf8.decode(hdr) catch { _ => return None }
-  // manual int parse (avoid strconv dependency)
-  let mut len = 0
-  let hb = @utf8.encode(hdr_str.trim())
-  if hb.length() == 0 || hb.length() > 7 {
+  guard (stream.read_until(b"\n") catch { _ => None }) is Some(hdr) &&
+    hdr.length() <= 8 else {
     return None
   }
-  for i = 0; i < hb.length(); i = i + 1 {
-    if hb[i] < b'0' || hb[i] > b'9' {
-      return None
-    }
-    len = len * 10 + (hb[i] - b'0').to_int()
+  let len = @string.parse_int(@utf8.decode(hdr).trim()) catch {
+    _ => return None
   }
   if len < 0 || len > 1048576 {
     return None
