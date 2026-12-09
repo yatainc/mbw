@@ -298,8 +298,6 @@ async fn main {
   // Cleanup
   ssh_server.close()
   control_server.close()
-  @uds.uds_remove(ssh_socket)
-  @uds.uds_remove(control_socket)
   println("mbw-agent: stopped")
 }
 

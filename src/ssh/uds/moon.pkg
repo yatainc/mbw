@@ -5,6 +5,10 @@ import {
   "moonbitlang/core/async/types",
 }
 
+import {
+  "moonbitlang/core/async/fs",
+} for "test"
+
 pkgtype(kind: "library")
 
 options(
@@ -14,6 +18,7 @@ options(
     "moonbitlang/core/async",
     "moonbitlang/core/async/raw_fd",
     "moonbitlang/core/async/types",
+    "moonbitlang/core/async/fs",
   ],
 )
 
