@@ -4,7 +4,7 @@ Bitwarden headless SSH agent written in MoonBit.
 
 - **Read-only** vault access (prelogin / login / sync / decrypt) — no write APIs
 - ssh-agent socket for **git commit signing** (Ed25519 / RSA-SHA2)
-- Opt-in, session-scoped Secure Enclave unlock on macOS (hardware verification pending)
+- Opt-in Secure Enclave unlock for SSH signing across restarts (hardware verification pending)
 - Key × operation policy and in-memory audit events on signing and secret reads
 - Minimal runtime: MoonBit core, mooncrypt, moonseed and a small C socket shim
 
@@ -14,9 +14,23 @@ darwin-specific parts (Secure Enclave helper, final dogfooding) are verified on 
 Status: pre-alpha. See [AGENTS.md](AGENTS.md) — the spec of record — and
 [docs/moonbit-plan.md](docs/moonbit-plan.md) for the full plan.
 
-**Security note**: both sockets are 0600; default policy allows signing and secret reads for processes that can connect. The daemon does not identify the peer.
+**Security note:** sockets are `0600` in a private `0700` directory. mbw verifies the peer UID on the connected socket. This does not distinguish apps running under the same UID; the default policy allows those clients to sign and read secrets when the relevant vault data is unlocked.
 
-Password unlock (`MBW_PASSWORD`) works without a helper. With a signed helper, `mbw unlock --enroll-touchid` enables `mbw unlock --touchid` after locking in the same daemon process; it uses the last encrypted snapshot offline. A new password login is required for online sync or after daemon restart.
+## Use
+
+```sh
+mbw config set base_url https://vault.example.com
+mbw config set email you@example.com
+mbw unlock
+```
+
+If you created `~/.config/mbw` manually, make it private with `chmod 700 ~/.config/mbw` before starting the agent.
+
+`mbw unlock` uses `MBW_PASSWORD` if set. Otherwise, on an interactive terminal it uses Touch ID if enrolled, or prompts without echo if not. A failed or cancelled authentication does not fall back. For automation, supply `MBW_PASSWORD` only to the intended invocation; it is not inherited by the agent.
+
+`mbw login` authenticates to the server without unlocking. `mbw sync` uses that login without prompting or unlocking a locked agent. `mbw lock` stops signing and decryption without discarding the in-memory server login; `mbw stop-agent` discards both. `mbw status` shows both states and the most recent sync.
+
+With the signed macOS helper, `mbw touchid setup` registers offline SSH signing; after restarting, the agent still starts locked. `mbw touchid remove` locks and deletes both the saved enrollment and its Secure Enclave key. Only encrypted SSH data and the wrapped key survive a restart, not passwords or server tokens. Offline signing cannot reflect a server-side deletion or access revocation until a successful online sync.
 
 ## Build
 

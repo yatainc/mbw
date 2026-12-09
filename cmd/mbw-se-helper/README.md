@@ -17,8 +17,8 @@ Use a consistent identity and bundle identifier with Keychain access in the logg
 
 | Command | Stdin | Stdout |
 |---|---|---|
-| `wrap` | exactly 64 raw bytes, then EOF | Base64 ECIES ciphertext; creates the SE key if missing |
-| `unwrap <base64-ciphertext>` | empty | exactly 64 raw bytes on successful Touch ID |
-| `reset` | empty | empty; explicitly removes this helper's enrollment key |
+| `wrap [scope]` | exactly 64 raw bytes, then EOF | Base64 ECIES ciphertext; creates the SE key if missing |
+| `unwrap <base64-ciphertext> [scope]` | empty | exactly 64 raw bytes on successful Touch ID |
+| `reset [scope]` | empty | empty; explicitly removes the scoped key |
 
-Only ciphertext goes on argv. Never invoke `unwrap` with stdout connected to a terminal or file. `reset` invalidates existing wrapped data, so first run `mbw lock --forget-touchid`. For interactive testing, compile with `-D MBW_SE_TEST` and a distinct signing identifier to keep test keys separate from the production enrollment. See [the release checklist](../../docs/release-checklist.md).
+Arguments contain only ciphertext and a non-secret scope; never invoke `unwrap` with stdout connected to a terminal or file. Use `mbw touchid remove` to delete the agent's saved registration and scoped Keychain key. Commands without a scope use the standalone round-trip key. For interactive testing, compile with `-D MBW_SE_TEST` and a distinct signing identifier. See [the release checklist](../../docs/release-checklist.md).

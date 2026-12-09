@@ -36,13 +36,15 @@ codesign --verify --strict "$helper"
 nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- "$helper"
 nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
   --docker --tls --launchd --helper "$helper"
-# テスト完了後にテスト用Keychain鍵を明示的に削除する
+# 単体往復用のテスト鍵を削除する（E2E用の鍵は touchid remove が削除）
 "$helper" reset
 ```
 
 - [ ] 1回目のTouch IDを承認するとバイト列が一致し、次のTouch IDをキャンセルすると平文が出ない。
-- [ ] テストvaultの `unlock --enroll-touchid` → `lock` → `unlock --touchid` → SSH署名が通る。
-- [ ] 指紋セットを変更した専用テスト環境で古いラップの再解錠が失敗し、パスワード解錠に戻れる。必要ならテスト鍵を `reset` して再登録する。
+- [ ] `--helper` のE2Eで、テスト用の登録・launchdプロセス再起動・`mbw unlock` によるSSH署名・`mbw touchid remove` が通る。
+- [ ] Mac本体の再起動は別途確認する。再起動をまたいで残る専用のテストvault・設定ディレクトリ・署名済みテストヘルパーを使用する。`mbw touchid setup` で一度だけ登録し、Mac再起動後に `mbw status` が locked を示すこと、`mbw unlock` の承認だけで `git commit -S` と `git verify-commit HEAD` が通ることを確認する。
+- [ ] `mbw lock` の後で `mbw unlock` をキャンセルするとロックが維持され、SSH署名が拒否される。`mbw touchid remove` 後はMac再起動後も登録済みと表示されず、Touch IDだけでは署名できない。
+- [ ] 指紋セットを変更した専用テスト環境で古いラップの再解錠が失敗する。新しい登録は `mbw touchid setup` で作り直す。
 - [ ] `-34018` でKeychainアクセスが拒否された場合は、Apple署名ID・署名識別子・プロビジョニングを確認する。アドホック署名の構文検証は上記実機確認の代替ではない。
 
 ## 3. ユーザーのLaunchAgentとGitHub Verified
