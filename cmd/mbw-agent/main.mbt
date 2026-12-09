@@ -242,7 +242,7 @@ async fn main {
     }
   }
 
-  // TODO (M-5): move default rules into config with per-item policy.
+  rt.load_touchid(control_socket)
   for operation in ["list", "sign", "read", "totp"] {
     rt.policy.allow("*", operation)
   }

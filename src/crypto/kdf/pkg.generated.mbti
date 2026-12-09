@@ -10,6 +10,8 @@ pub fn argon2_params(Int32, Int32, Int32) -> @argon2.Params
 
 pub fn derive_keys(String, String, Kdf) -> AccountKeys raise KdfError
 
+pub fn protected_key_digest(String) -> Bytes
+
 // Errors
 pub suberror KdfError {
   ZeroIterations

@@ -111,6 +111,7 @@
           ripgrep
           openssl
           openssh
+          util-linux
           vaultwarden
           rbw
           curl

@@ -115,7 +115,7 @@ pub fn parse_token(j : Json) -> TokenRes raise ApiError {
 
 ///|
 /// field is populated. For logins (type 1), login fields are populated.
-#derive(Debug)
+#derive(Debug, ToJson, FromJson)
 pub(all) struct SyncCipherEntry {
   id : String
   name : String
@@ -137,7 +137,7 @@ pub(all) struct SyncCipherEntry {
 
 ///|
 /// The sync response profile.
-#derive(Debug)
+#derive(Debug, ToJson, FromJson)
 pub(all) struct SyncProfile {
   /// protectedSymmetricKey (EncString).
   key : String
@@ -149,7 +149,7 @@ pub(all) struct SyncProfile {
 
 ///|
 /// The parts of the sync response mbw consumes.
-#derive(Debug)
+#derive(Debug, ToJson, FromJson)
 pub(all) struct SyncData {
   profile : SyncProfile
   /// All cipher entries (including SSH keys) for CLI access.

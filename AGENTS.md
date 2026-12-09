@@ -20,12 +20,12 @@ ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供�
 |---|---|
 | 読み取り専用 | 書き込み API を持たない。Vaultwarden 1.37+ の 422 問題を構造的に回避 |
 | 認証 | マスターパスワード(password grant)。API key認証は将来項目。2FA(TOTP)は将来項目 |
-| unlock | パスワードは `MBW_PASSWORD`。`unlock --enroll-touchid` でHTTPS等の通常ログイン後に明示登録し、`unlock --touchid` で同じデーモン内の暗号化済みsnapshotをオフライン解錠する。file/stdinはconfig層のみ。pinentryは実装しない |
+| login / unlock / sync | `login` はサーバー認証のみ。`unlock` は `MBW_PASSWORD` → 対話端末のTouch ID → 端末の非表示パスワード入力。設定済みの空値・認証失敗・キャンセルはフォールバックしない。非対話では環境変数がなければ失敗。パスワード解錠はログイン・同期を一括実施できる。`sync` はプロンプトも解錠もせず、トークンがなければ `login` を案内する。`lock` は署名・復号を止めるが、メモリ内のログインは維持する |
 | Touch ID | **SecKey ECIES 方式**(macOS): SE鍵ペアをKeychain(kSecAttrTokenIDSecureEnclave + biometryCurrentSet)で保持し、user_key を `SecKeyCreateEncryptedData/SecKeyCreateDecryptedData`(Apple内蔵ECIES)でwrap/unwrap。再解錠時に Touch ID 発火。自前ECDH+HKDF+AES-GCMは廃止。SSH 鍵はメモリ内で暗号化保持、署名時のみ復号・ゼロ化。Linux/headless は Touch ID なしで動作 |
-| Touch ID 軽減策 | Hardened Runtime + Library Validation、専用最小ヘルパー(TCB縮小)、per-use再導出(キャッシュゼロ)、mlock+VM_PROT_NONE+ゼロ化、HKDF per-session salt。中間鍵のプロセス内露出は Apple API の原理的制約(PCC と同等路線) |
-| Touch ID のセッション境界 | デーモンの通常lockとtimeoutは復号鍵・セッション署名鍵・アクセストークンを破棄し、登録済みの場合のみSEでラップしたuser keyと暗号化済みsync snapshotをプロセス内に残す。Touch ID解錠はネットワーク・保存トークンを使わず、再syncにはパスワードログインが必要。通常のパスワード解錠・`lock --forget-touchid`・プロセス再起動で登録状態を破棄。認証失敗やキャンセルはlockedのまま。指紋セット変更時はパスワードに戻り、必要ならhelperで明示的に鍵をresetして再登録する |
-| peer 識別 | **持たない**(macOS に SO_PEERCRED なし)。ポリシーは 鍵×操作、監査の peer は `unknown` |
-| 設定 | JSON 1 ファム(src/config)。TOML は使わない |
+| Touch ID 軽減策 | 専用最小ヘルパーを Hardened Runtime 付きで署名する。SSH秘密鍵は署名用セッション鍵でメモリ内暗号化し、ロックで封印鍵を破棄する。署名ごとのTouch ID、`mlock`、ページ保護は対象外 |
+| Touch ID 登録 | `touchid setup` で明示登録。所有者限定のファイルにSEでラップしたuser key・署名に必要な暗号化SSHデータ・サーバー/アカウント・同期時刻・保護鍵のダイジェストだけ保存する。`profile.key` 原文、平文鍵、パスワード、トークンは保存しない。再起動時はlockedで始まり、Touch ID解錠はSSH専用。`status` に解錠範囲・サーバー認証・最終同期を表示する。`touchid remove` または検出済みの保護鍵変更で古い登録と対応するKeychain鍵を削除する。オフラインではサーバーでの削除・権限取り消しを検知できない |
+| ソケットの信頼境界 | SSH/control とも自分の UID が所有する `0700` の専用ディレクトリと `0600` のソケットを使う。他 UID による経路の差し替えと、意図しない symlink を拒否する。接続そのものの相手 UID を照合する(macOS `getpeereid`、Linux `SO_PEERCRED`)。起動を排他し、確認できた残骸と自分の bind だけを回収する。同じ UID のアプリは識別しない。ポリシーは鍵×操作、監査の peer は `unknown` |
+| 設定 | JSON 1 ファイル。CLIは `config show` / `config set` / `config unset`。パスワードを設定項目にしない |
 | HTTPS trust | 既定はMoonBitランタイムの信頼ストア。専用CAを使う場合のみデーモン環境の `MBW_CA_FILE` でPEMを指定（ホスト名検証は維持）。照合を無効化しない |
 | クライアントバージョン | sync リクエストは新しめのバージョンを広告(Vaultwarden の SSH 鍵 gating 回避) |
 | SSH鍵のロード | agentはvault経由のみ。ローカル鍵ファイルを直接ロードする `--key` モードは持たない。OpenSSH E2Eは隔離したVaultwardenのテスト鍵で実施 |
@@ -102,8 +102,8 @@ bit-for-bit オラクルにする。テストアカウントは API 登録(ペ�
 1. 秘密(パスワード・private key・token)を argv・ログ・エラーメッセージに出さない
 2. private_key の出力 API を作らない(署名専用)
 3. 復号済み秘密鍵はディスクに書かない(メモリのみ、メモリ上のラップを除く)
-4. 鍵ファイル・ソケット・監査ログは 0600
-5. パスワード受渡し経路は env/file/stdin/Touch ID のみ。テストでも実秘密を使わない(fixture は専用テスト vault で作成)
+4. 鍵ファイル・ソケット・監査ログは 0600。ソケットの専用ディレクトリは 0700、UID 照合前に制御要求を送信・読取りしない
+5. CLIのパスワードは呼び出し単位の `MBW_PASSWORD` または対話端末の非表示入力のみ。引数・設定・通常のstdinには渡さず、自動起動agentに継承しない。テストでも実秘密を使わない(fixture は専用テスト vault で作成)
 
 ## 6. モジュールマップ(層別・docs/directory-structure.md に詳細と成長計画)
 
@@ -303,3 +303,6 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
 - Vaultwarden E2Eの直接起動・readiness・正常停止を通常検証とTLS拒否検証で共通化。launchd固有の
   KeepAlive検証は分離し、Docker・rbw・launchdの失敗時cleanupを共通化。模擬ヘルパーの強制失敗で
   直接起動・launchdともにテスト用のコンテナ・agent・ジョブが残らないことを確認。
+- 制御ソケットは両端のUID照合と排他起動を追加。`login`・`unlock` 状態を分離し、PTYで非表示入力を検証。
+  SSH署名専用のTouch ID登録を永続化し、VaultwardenとOpenSSHを使って模擬Touch IDのキャンセル・agent再起動後のGit署名・登録解除を検証。Linuxの開発シェルにPTYテスト用 `util-linux` を追加（ランタイム依存ではない）。
+  実機はApple署名IDが見つからず、テスト用アドホック署名ヘルパーの鍵作成も `-34018`。実機での承認・キャンセル・Mac本体再起動後の署名は未確認。

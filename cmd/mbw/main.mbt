@@ -46,8 +46,11 @@ fn usage() -> Unit {
   println("usage: mbw <command> [options]")
   println("")
   println("commands:")
-  println("  unlock [--enroll-touchid|--touchid]  unlock the vault")
-  println("  lock [--forget-touchid]              lock the vault")
+  println("  login           authenticate to the server without unlocking")
+  println("  unlock          unlock the vault")
+  println("  lock            lock the vault")
+  println("  touchid setup    register Touch ID on this Mac")
+  println("  touchid remove   remove the Touch ID registration")
   println("  status          show agent and vault status")
   println("  list            list SSH key fingerprints (alias: keys)")
 
@@ -62,7 +65,7 @@ fn usage() -> Unit {
   println("  preflight       verify setup (exit 0 = ready)")
   println("  version         show version")
   println("")
-  println("password source: MBW_PASSWORD env (not needed for --touchid)")
+  println("unlock uses MBW_PASSWORD, Touch ID, or a hidden terminal prompt")
   println("agent socket: ~/.config/mbw/control.sock")
 }
 
@@ -209,6 +212,60 @@ async fn main {
 }
 
 ///|
+extern "C" fn has_terminal() -> Bool = "mbw_has_terminal"
+
+///|
+#borrow(buffer)
+extern "C" fn read_password(buffer : FixedArray[Byte], length : Int32) -> Int32 = "mbw_read_password"
+
+///|
+async fn password_command(verb : String, success : String) -> Int32 {
+  let password = match @env.get_env_var("MBW_PASSWORD") {
+    Some(value) => value
+    None => {
+      if !has_terminal() {
+        return fail_with(
+          "MBW_PASSWORD is not set and no interactive terminal is available",
+        )
+      }
+      let buffer = FixedArray::make(4096, b'\x00')
+      let length = read_password(buffer, buffer.length())
+      defer (for i in 0..<buffer.length() {
+        buffer[i] = b'\x00'
+      })
+      if length < 0 {
+        return fail_with("password input cancelled or unreadable")
+      }
+      @utf8.decode(Bytes::from_array(buffer[:length])) catch {
+        _ => return fail_with("password is not valid UTF-8")
+      }
+    }
+  }
+  if password.is_empty() {
+    return fail_with("password is empty")
+  }
+  if !ensure_agent() {
+    return fail_with("agent not running and auto-spawn failed")
+  }
+  control_command("\{verb} \{password}", ok_msg=success)
+}
+
+///|
+async fn unlock() -> Int32 {
+  if @env.get_env_var("MBW_PASSWORD") is None && has_terminal() {
+    if !ensure_agent() {
+      return fail_with("agent not running and auto-spawn failed")
+    }
+    match send_control("TOUCHID_AVAILABLE") {
+      Some("yes") => return control_command("TOUCHID_UNLOCK", ok_msg="unlocked")
+      Some("no") => ()
+      _ => return fail_with("could not determine Touch ID availability")
+    }
+  }
+  password_command("UNLOCK", "unlocked")
+}
+
+///|
 async fn cli_main() -> Int32 {
   let all_args = @env.args()
   let args : Array[String] = []
@@ -229,35 +286,34 @@ async fn cli_main() -> Int32 {
       usage()
       0
     }
-    "unlock" => {
-      let request = match args {
-        ["unlock", "--touchid"] => "UNLOCK_TOUCHID"
-        ["unlock"] | ["unlock", "--enroll-touchid"] => {
-          let password = match @env.get_env_var("MBW_PASSWORD") {
-            Some(p) => p
-            None => return fail_with("MBW_PASSWORD not set")
-          }
-          let verb = if args.length() == 2 {
-            "UNLOCK_ENROLL_TOUCHID"
-          } else {
-            "UNLOCK"
-          }
-          "\{verb} \{password}"
-        }
-        _ => return fail_with("usage: mbw unlock [--enroll-touchid|--touchid]")
+    "login" =>
+      if args.length() == 1 {
+        password_command("LOGIN", "logged in")
+      } else {
+        fail_with("usage: mbw login")
       }
-      // Offline Touch ID never starts a new daemon: enrollment is process-local.
-      if request != "UNLOCK_TOUCHID" && !ensure_agent() {
-        return fail_with("agent not running and auto-spawn failed")
+    "unlock" =>
+      if args.length() == 1 {
+        unlock()
+      } else {
+        fail_with("usage: mbw unlock")
       }
-      control_command(request, ok_msg="unlocked")
-    }
     "lock" =>
+      if args.length() == 1 {
+        control_command("LOCK", ok_msg="locked")
+      } else {
+        fail_with("usage: mbw lock")
+      }
+    "touchid" =>
       match args {
-        ["lock"] => control_command("LOCK", ok_msg="locked")
-        ["lock", "--forget-touchid"] =>
-          control_command("LOCK_FORGET_TOUCHID", ok_msg="locked")
-        _ => fail_with("usage: mbw lock [--forget-touchid]")
+        ["touchid", "setup"] => password_command("TOUCHID_SETUP", "unlocked")
+        ["touchid", "remove"] => {
+          if !ensure_agent() {
+            return fail_with("agent not running and auto-spawn failed")
+          }
+          control_command("TOUCHID_REMOVE", ok_msg="locked")
+        }
+        _ => fail_with("usage: mbw touchid setup|remove")
       }
     "status" =>
       match send_control("STATUS") {

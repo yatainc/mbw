@@ -5,6 +5,8 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/json",
   "mbw/mbw/src/crypto/kdf",
   "mbw/mbw/src/crypto/encstring",
   "mbw/mbw/src/bitwarden/api",
@@ -27,5 +29,8 @@ import {
 pkgtype(kind: "library")
 
 options(
-  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+  ],
 )

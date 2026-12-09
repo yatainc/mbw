@@ -15,10 +15,17 @@ import {
 ///|
 /// Test-only fake Secure Enclave, built into a disposable E2E directory.
 async fn main {
-  // Public fixture key. This executable must never be used with a real vault.
-  let box = @gcm.Gcm::new(@aes.Cipher::new(Bytes::make(32, b'\x2a')))
   match @env.args()[:] {
-    [_, "wrap"] => {
+    [exe, "wrap", scope] => {
+      let path = exe + ".key-" + scope
+      let key = if @fs.exists(path) {
+        @fs.read_binary(path)
+      } else {
+        let key = @moonseed.bytes(32, @system.source)
+        @fs.write_binary(path, key, permission=0o600, create_mode=CreateNew)
+        key
+      }
+      let box = @gcm.Gcm::new(@aes.Cipher::new(key))
       let data = @stdio.stdin.read_exactly(64) catch { _ => @env.exit(1) }
       let extra = @stdio.stdin.read_exactly(1) catch {
         UnexpectedEof => b""
@@ -30,7 +37,7 @@ async fn main {
       let nonce = @moonseed.bytes(12, @system.source)
       println(@base64.encode(nonce + box.seal(nonce~, plain=data)))
     }
-    [exe, "unwrap", blob] => {
+    [exe, "unwrap", blob, scope] => {
       if @fs.exists(exe + ".cancel") {
         @env.exit(1)
       }
@@ -38,8 +45,11 @@ async fn main {
       if data.length() != 92 {
         @env.exit(1)
       }
+      let key = @fs.read_binary(exe + ".key-" + scope) catch { _ => @env.exit(1) }
+      let box = @gcm.Gcm::new(@aes.Cipher::new(key))
       @stdio.stdout.write(box.open(nonce=data[:12], cipher=data[12:]))
     }
+    [exe, "reset", scope] => @fs.remove(exe + ".key-" + scope, allow_missing=true)
     _ => @env.exit(1)
   }
 }

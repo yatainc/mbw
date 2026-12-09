@@ -29,10 +29,13 @@ fn test_session(rt : AgentRuntime) -> VaultSession raise {
   let snapshot : @api.SyncData = { profile, cipher_entries: [], }
   let vault_keys = @vault.unlock_with_user_key(user_key, profile.private_key, [])
   let cache = { wrapped_user_key: "fixture ciphertext", snapshot, }
-  assert_eq(
-    install_vault(rt, snapshot, vault_keys, Some("fixture token"), Some(cache)),
-    "ok",
-  )
+  guard prepare_session(snapshot, vault_keys, ssh_only=false)
+    is Ok((prepared, "ok")) else {
+    fail("could not prepare vault session")
+  }
+  rt.access_token = Some("fixture token")
+  rt.touchid_cache = Some(cache)
+  rt.activate(prepared)
   guard rt.active is Some(session) else { fail("vault session absent") }
   session
 }
@@ -40,7 +43,7 @@ fn test_session(rt : AgentRuntime) -> VaultSession raise {
 ///|
 async test "daemon: initial state is locked" {
   let rt = test_runtime()
-  assert_eq(handle_agent_control(rt, "STATUS"), "locked")
+  assert_true(handle_agent_control(rt, "STATUS").has_prefix("locked"))
   assert_eq(handle_agent_control(rt, "LIST"), "ERROR locked")
   assert_true(handle_agent_request(rt, b"\x0b") is @msg.Failure)
 }
@@ -49,7 +52,9 @@ async test "daemon: initial state is locked" {
 async test "daemon: empty vault session is unlocked" {
   let rt = test_runtime()
   let _ = test_session(rt)
-  assert_eq(handle_agent_control(rt, "STATUS"), "unlocked 0 keys 0 items")
+  assert_true(
+    handle_agent_control(rt, "STATUS").has_prefix("unlocked 0 keys 0 items"),
+  )
   assert_eq(handle_agent_control(rt, "LIST"), "no keys")
   assert_true(handle_agent_request(rt, b"\x0b") is @msg.IdentitiesAnswer([]))
 }
@@ -65,7 +70,9 @@ async test "daemon: LOCK wipes the sealing key and retains only the offline enro
   let encrypted_key = seal_key(session.sealing_key, ssh_key, "fixture")
   let _ = unseal_key(session.sealing_key, encrypted_key)
   assert_eq(handle_agent_control(rt, "LOCK"), "ok")
-  assert_eq(handle_agent_control(rt, "STATUS"), "locked")
+  assert_true(
+    handle_agent_control(rt, "STATUS").has_prefix("locked; server: logged in"),
+  )
   assert_true(handle_agent_request(rt, b"\x0b") is @msg.Failure)
   assert_true(rt.touchid_cache is Some(_))
   let old_key_failed = try {
@@ -76,7 +83,7 @@ async test "daemon: LOCK wipes the sealing key and retains only the offline enro
     _ => false
   }
   assert_true(old_key_failed)
-  assert_eq(handle_agent_control(rt, "LOCK_FORGET_TOUCHID"), "ok")
+  assert_eq(handle_agent_control(rt, "TOUCHID_REMOVE"), "ok")
   assert_true(rt.touchid_cache is None)
 }
 
@@ -151,11 +158,8 @@ test "daemon: online SYNC refreshes the snapshot without replacing the seal key 
     cipher_entries: [],
   }
   assert_eq(apply_sync(rt, previous.snapshot, previous.sealing_key, next), "ok")
-  guard rt.active is Some(current) && rt.touchid_cache is Some(cache) else {
-    fail("missing session or offline cache after sync")
-  }
+  guard rt.active is Some(current) else { fail("missing session after sync") }
   assert_true(physical_equal(current.snapshot, next))
-  assert_true(physical_equal(cache.snapshot, next))
   assert_true(physical_equal(current.sealing_key, previous.sealing_key))
   assert_eq(current.unlocked_at, previous.unlocked_at)
   assert_eq(
@@ -168,12 +172,12 @@ test "daemon: online SYNC refreshes the snapshot without replacing the seal key 
 test "daemon: stale online SYNC cannot publish into an offline re-unlock of the same snapshot" {
   let rt = test_runtime()
   let online = test_session(rt)
-  let cache = rt.touchid_cache
   rt.lock()
-  assert_eq(
-    install_vault(rt, online.snapshot, online.vault_keys, None, cache),
-    "ok",
-  )
+  guard prepare_session(online.snapshot, online.vault_keys, ssh_only=true)
+    is Ok((prepared, "ok")) else {
+    fail("could not prepare offline session")
+  }
+  rt.activate(prepared)
   guard rt.active is Some(offline) else { fail("missing offline session") }
   let sync = {
     ..online.snapshot,
@@ -187,7 +191,7 @@ test "daemon: stale online SYNC cannot publish into an offline re-unlock of the 
     rt.active is Some(current) &&
     physical_equal(current.sealing_key, offline.sealing_key),
   )
-  assert_true(offline.token is None)
+  assert_true(offline.ssh_only)
 }
 
 ///|
@@ -209,10 +213,7 @@ test "daemon: SYNC with a rotated protected key locks and forgets the enrollment
 ///|
 async test "daemon: unknown command" {
   let rt = test_runtime()
-  assert_eq(
-    handle_agent_control(rt, "FROBNICATE"),
-    "ERROR unknown command: FROBNICATE",
-  )
+  assert_eq(handle_agent_control(rt, "FROBNICATE"), "ERROR unknown command")
 }
 
 ///|

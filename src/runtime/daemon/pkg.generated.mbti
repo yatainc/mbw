@@ -51,6 +51,7 @@ pub(all) struct AgentRuntime {
   // private fields
 }
 pub fn AgentRuntime::check_timeout(Self) -> Unit
+pub async fn AgentRuntime::load_touchid(Self, String) -> Unit
 pub fn AgentRuntime::lock(Self) -> Unit
 pub fn AgentRuntime::new(@config.Config) -> Self
 

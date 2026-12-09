@@ -58,7 +58,7 @@ pub(all) struct PreloginRes {
   kdf_parallelism : Int32?
 }
 
-#derive(@debug.Debug)
+#derive(@debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct SyncCipherEntry {
   id : String
   name : String
@@ -74,13 +74,13 @@ pub(all) struct SyncCipherEntry {
   ssh_fingerprint : String?
 }
 
-#derive(@debug.Debug)
+#derive(@debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct SyncData {
   profile : SyncProfile
   cipher_entries : Array[SyncCipherEntry]
 }
 
-#derive(@debug.Debug)
+#derive(@debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct SyncProfile {
   key : String
   private_key : String

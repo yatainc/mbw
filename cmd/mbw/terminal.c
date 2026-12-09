@@ -1,0 +1,80 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/select.h>
+#include <termios.h>
+#include <unistd.h>
+
+static int open_terminal(void) {
+    if (!isatty(STDIN_FILENO)) return -1;
+    int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (fd >= 0 && tcgetpgrp(fd) != getpgrp()) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t mbw_has_terminal(void) {
+    int fd = open_terminal();
+    if (fd < 0) return 0;
+    close(fd);
+    return 1;
+}
+
+static volatile sig_atomic_t interrupted;
+
+static void interrupt_prompt(int sig) {
+    interrupted = sig;
+}
+
+int32_t mbw_read_password(uint8_t* out, int32_t capacity) {
+    int fd = open_terminal();
+    if (fd < 0) return -1;
+    struct termios original;
+    if (tcgetattr(fd, &original) < 0) {
+        close(fd);
+        return -1;
+    }
+    struct termios hidden = original;
+    hidden.c_lflag = (hidden.c_lflag | ICANON | ISIG) & ~(ECHO | ECHONL);
+    const int signals[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGTTIN, SIGTTOU };
+    struct sigaction old[sizeof(signals) / sizeof(*signals)];
+    struct sigaction action = { .sa_handler = interrupt_prompt };
+    sigemptyset(&action.sa_mask);
+    interrupted = 0;
+    size_t count = 0;
+    int32_t len = -1;
+    for (; count < sizeof(signals) / sizeof(*signals); count++) {
+        if (sigaction(signals[count], &action, &old[count]) < 0) goto done;
+    }
+    if (interrupted || tcsetattr(fd, TCSAFLUSH, &hidden) < 0) goto done;
+    static const char prompt[] = "Master password: ";
+    if (!interrupted && write(fd, prompt, sizeof(prompt) - 1) == sizeof(prompt) - 1) {
+        while (!interrupted && fd < FD_SETSIZE) {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(fd, &readable);
+            const struct timespec poll = { .tv_nsec = 200000000 };
+            int ready = pselect(fd + 1, &readable, NULL, NULL, &poll, NULL);
+            if (ready < 0) break;
+            if (!ready) continue;
+            ssize_t n = read(fd, out, (size_t)capacity);
+            if (n > 0 && out[n - 1] == '\n' && !memchr(out, 0, (size_t)n))
+                len = (int32_t)n - 1;
+            break;
+        }
+    }
+    while (tcsetattr(fd, TCSAFLUSH, &original) < 0 && errno == EINTR) {}
+    ssize_t newline = write(fd, "\n", 1);
+    (void)newline;
+done:
+    while (count > 0) {
+        count--;
+        sigaction(signals[count], &old[count], NULL);
+    }
+    close(fd);
+    return interrupted ? -1 : len;
+}

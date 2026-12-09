@@ -1,9 +1,8 @@
 ///|
-/// All live vault material. The access token is absent after offline unlock.
 priv struct VaultSession {
   snapshot : @api.SyncData
   vault_keys : @vault.VaultKeys
-  token : String?
+  ssh_only : Bool
   sealing_key : SessionKeys
   ssh_keys : Array[SealedSshKey]
   unlocked_at : Int64
@@ -11,6 +10,7 @@ priv struct VaultSession {
 
 ///|
 /// Offline enrollment survives lock, but holds no plaintext secrets or token.
+#derive(ToJson, FromJson)
 priv struct TouchIdCache {
   wrapped_user_key : String
   snapshot : @api.SyncData
@@ -23,7 +23,11 @@ pub(all) struct AgentRuntime {
   priv audit : @policy.AuditLog
   mut running : Bool
   priv mut active : VaultSession?
+  priv mut access_token : String?
+  priv mut last_sync : Int64?
+  priv mut revision : UInt64
   priv mut touchid_cache : TouchIdCache?
+  priv mut touchid_path : String?
   priv mut unlocking : Bool
 }
 
@@ -35,7 +39,11 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
     audit: @policy.AuditLog::new(),
     running: true,
     active: None,
+    access_token: None,
+    last_sync: None,
+    revision: 0UL,
     touchid_cache: None,
+    touchid_path: None,
     unlocking: false,
   }
 }
@@ -50,6 +58,7 @@ fn AgentRuntime::replace_active(
     previous.sealing_key.wipe()
   }
   self.active = next
+  self.revision += 1UL
 }
 
 ///|

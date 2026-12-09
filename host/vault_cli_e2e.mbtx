@@ -419,6 +419,14 @@ async fn register(
     },
   }
   let _ = server.request(Post, "/api/ciphers", body=item.stringify(), token~)
+  let note : Json = {
+    "type": 2,
+    "name": enc(user_key, b"mbw-e2e-note"),
+    "notes": enc(user_key, b"fixture line 1\n\nfixture line 3"),
+    "secureNote": { "type": 0 },
+    "encryptedFor": owner,
+  }
+  let _ = server.request(Post, "/api/ciphers", body=note.stringify(), token~)
   transcript
 }
 
@@ -511,10 +519,10 @@ fn Agent::args(self : Agent) -> Array[String] {
 }
 
 ///|
-async fn Agent::write_config(self : Agent, url : String) -> Unit {
+async fn Agent::write_config(self : Agent, url : String, email~ : String = EMAIL) -> Unit {
   let cfg : Json = {
     "base_url": url,
-    "email": EMAIL,
+    "email": email,
     "socket_path": self.ssh,
     "lock_timeout": 0,
   }
@@ -568,7 +576,7 @@ async fn Agent::wait_locked(self : Agent) -> Unit {
     () => {
       guard @fs.exists(self.ssh) &&
         @fs.exists(self.control) &&
-        self.cli(["status"]) == "locked" else {
+        self.cli(["status"]).has_prefix("locked") else {
         return None
       }
       Some(())
@@ -579,9 +587,46 @@ async fn Agent::wait_locked(self : Agent) -> Unit {
 
 ///|
 async fn Agent::assert_not_enrolled(self : Agent) -> Unit {
-  assert_true(
-    self.cli(["unlock", "--touchid"], ok=false).contains("not enrolled"),
-  )
+  assert_true(self.cli(["status"]).contains("touchid: not enrolled"))
+}
+
+///|
+fn Agent::terminal_args(self : Agent, verb : String) -> (Array[String], Map[String, String]) {
+  let environment = self.environment.copy()
+  environment["MBW_E2E_CLI"] = self.cli
+  environment["MBW_E2E_VERB"] = verb
+  let args = if @async.platform is MacOS {
+    ["-q", "/dev/null", self.cli, verb]
+  } else {
+    ["-qefc", "exec \"$MBW_E2E_CLI\" \"$MBW_E2E_VERB\"", "/dev/null"]
+  }
+  (args, environment)
+}
+
+///|
+async fn Agent::interactive_unlock(self : Agent, ok~ : Bool = true) -> String {
+  let (args, environment) = self.terminal_args("unlock")
+  run(host_tool("script"), args, environment~, ok~, timeout=60000)
+}
+
+///|
+async fn Agent::prompt_login(self : Agent) -> Unit {
+  let (args, extra_env) = self.terminal_args("login")
+  @async.with_timeout(20000) <| () => {
+    @async.with_task_group() <| group => {
+      let child = @process.spawn(group, host_tool("script"), args,
+        extra_env~, inherit_env=false, stdin=@process.FeedFromParent,
+        stdout=@process.Collect, stderr=@process.Discard,
+      )
+      defer child.stdout.close()
+      defer child.stdin.close()
+      assert_true(child.stdout.read_until(b"Master password: ") is Some(_))
+      child.stdin.write(@utf8.encode(PASSWORD + "\n"))
+      let output = @utf8.decode(child.stdout.read_all())
+      assert_true(child.wait() == 0)
+      assert_true(!output.contains(PASSWORD) && output.contains("logged in"))
+    }
+  }
 }
 
 ///|
@@ -783,17 +828,25 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
     println("HTTPS: wrong hostname rejected, even with the trusted test CA")
   }
   agent.write_config(server.url)
+  assert_true(agent.cli(["config", "show"]).contains("base_url: " + server.url))
+  ignore(agent.cli(["config", "set", "accept_interval_ms", "10"]))
+  assert_true(agent.cli(["config", "show"]).contains("accept_interval_ms: 10"))
+  ignore(agent.cli(["config", "unset", "accept_interval_ms"]))
+  assert_true(agent.cli(["config", "show"]).contains("accept_interval_ms: 20"))
+  ignore(agent.cli(["config", "set", "password", "not-a-setting"], ok=false))
   let verify = async fn() {
-    verify_vault(agent, work, transcript, enroll, cancel)
+    verify_vault(agent, work, transcript, enroll)
   }
   if opts.launchd {
     let job = launch_job(group, work, agent, trusted)
     agent.wait_locked()
     verify()
-    if enroll {
-      agent.unlock(enroll=true)
-    }
     check_restart(agent, job, work)
+    if enroll {
+      verify_retained_touchid(agent, work, cancel)
+      check_restart(agent, job, work)
+    }
+    agent.assert_not_enrolled()
     run_quiet("launchctl", ["bootout", job])
     run_quiet("launchctl", ["print", job], ok=false)
     println(
@@ -801,6 +854,13 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
     )
   } else {
     agent.with_direct(trusted, verify)
+    if enroll {
+      agent.write_config(server.url, email="different-fixture-account@example.com")
+      agent.with_direct(trusted, () => agent.assert_not_enrolled())
+      agent.write_config(server.url)
+      agent.with_direct(trusted, () => verify_retained_touchid(agent, work, cancel))
+      agent.with_direct(trusted, () => agent.assert_not_enrolled())
+    }
   }
   run_quiet(host_tool("ssh-add"), ["-l"], environment~, ok=false)
   println(
@@ -819,7 +879,7 @@ fn host_tool(tool : String) -> String {
 
 ///|
 async fn Agent::unlock(self : Agent, enroll~ : Bool = false) -> Unit {
-  let unlock = if enroll { ["unlock", "--enroll-touchid"] } else { ["unlock"] }
+  let unlock = if enroll { ["touchid", "setup"] } else { ["unlock"] }
   assert_true(self.cli(unlock, password=PASSWORD).has_prefix("unlocked"))
 }
 
@@ -829,7 +889,6 @@ async fn verify_vault(
   work : String,
   transcript : String,
   enroll : Bool,
-  cancel : String?,
 ) -> Unit {
   let keygen = host_tool("ssh-keygen")
   let ssh_add = host_tool("ssh-add")
@@ -843,6 +902,13 @@ async fn verify_vault(
     }
     assert_true(run(host_tool("stat"), arguments) == "600")
   }
+  if @async.platform is MacOS {
+    let directory = work + "/.config/mbw"
+    run_quiet("/bin/chmod", ["+a", "everyone allow delete", directory])
+    let result = command(agent.cli, ["status"], environment~)
+    run_quiet("/bin/chmod", ["-a", "everyone allow delete", directory])
+    assert_true(result.exit_code != 0 && result.stdout_text().contains("agent: not running"))
+  }
   run_quiet(ssh_add, ["-l"], environment~, ok=false)
   agent.assert_not_enrolled()
   assert_true(
@@ -850,6 +916,13 @@ async fn verify_vault(
     .cli(["unlock"], ok=false, password="wrong-test-password")
     .has_prefix("ERROR unlock: login failed"),
   )
+  assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
+  assert_true(agent.cli(["login"], password="", ok=false).contains("password is empty"))
+  agent.prompt_login()
+  assert_true(agent.cli(["status"]).has_prefix("locked; server: logged in"))
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  assert_true(agent.cli(["sync"]) == "synced")
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   agent.unlock(enroll~)
   assert_true(agent.cli(["sync"]) == "synced")
   guard transcript.split(" ").collect()[:] is [_, fingerprint, ..] else {
@@ -885,8 +958,25 @@ async fn verify_vault(
     ],
     input=content,
   )
+  assert_true(agent.cli(["note", "mbw-e2e-note"]) == "fixture line 1\n\nfixture line 3")
+  verify_git_signature(work, environment)
+  assert_true(agent.cli(["lock"]) == "locked")
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  assert_true(agent.cli(["sync"]) == "synced")
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  if enroll {
+    assert_true(agent.cli(["status"]).contains("touchid: enrolled"))
+    assert_true(agent.cli(["unlock"], ok=false).contains("no interactive terminal"))
+  }
+}
+
+///|
+async fn verify_git_signature(work : String, environment : Map[String, String]) -> Unit {
   let repo = work + "/git-signing"
-  @fs.mkdir(repo)
+  @fs.mkdir(repo, allow_existing=true)
+  let keygen = host_tool("ssh-keygen")
+  let public_file = work + "/fixture_ssh_key.pub"
+  let allowed = work + "/allowed_signers"
   let git = [
     "-C",
     repo,
@@ -915,32 +1005,43 @@ async fn verify_vault(
     run_quiet("git", git + action, environment=git_env)
   }
   println("Git: vault-backed SSH commit signature verified locally")
-  assert_true(agent.cli(["lock"]) == "locked")
-  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
-  if enroll {
-    if cancel is Some(marker) {
-      @fs.write_text(marker, "")
-      assert_true(
-        agent
-        .cli(["unlock", "--touchid"], ok=false)
-        .contains("authentication failed"),
-      )
-      assert_true(agent.cli(["status"]) == "locked")
-      run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
-      @fs.remove(marker)
-    }
-    assert_true(agent.cli(["unlock", "--touchid"]) == "unlocked")
-    assert_true(
-      agent.cli(["sync"], ok=false).contains("password unlock required"),
-    )
-    run_quiet(ssh_add, ["-T", public_file], environment~)
-    assert_true(agent.cli(["lock", "--forget-touchid"]) == "locked")
-    agent.assert_not_enrolled()
-    agent.unlock()
-    assert_true(agent.cli(["lock"]) == "locked")
-    agent.assert_not_enrolled()
-    println("Touch ID: offline signing and enrollment invalidation verified")
+}
+
+///|
+async fn verify_retained_touchid(agent : Agent, work : String, cancel : String?) -> Unit {
+  let ssh_add = host_tool("ssh-add")
+  let public_file = work + "/fixture_ssh_key.pub"
+  let environment = agent.environment
+  assert_true(agent.cli(["status"]).contains("touchid: enrolled"))
+  let saved = @fs.read_text(agent.control + ".touchid")
+  assert_true(!saved.contains(PASSWORD) && !saved.contains("BEGIN OPENSSH PRIVATE KEY"))
+  let enrollment = @json.parse(saved)
+  guard enrollment is { "cache": { "snapshot": { "profile": { "key": String(marker), .. }, "cipher_entries": Array(ciphers), .. }, .. }, .. } else {
+    fail("invalid signing enrollment shape")
   }
+  assert_true(marker.has_prefix("sha256:") && ciphers.length() == 1)
+  if cancel is Some(marker) {
+    @fs.write_text(marker, "")
+    assert_true(agent.interactive_unlock(ok=false).contains("authentication failed"))
+    assert_true(agent.cli(["status"]).has_prefix("locked"))
+    run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+    @fs.remove(marker)
+  }
+  assert_true(agent.interactive_unlock().contains("unlocked"))
+  assert_true(agent.cli(["status"]).contains("SSH only"))
+  assert_true(agent.cli(["note", "mbw-e2e-note"], ok=false).contains("SSH-only"))
+  assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
+  run_quiet(ssh_add, ["-T", public_file], environment~)
+  verify_git_signature(work, environment)
+  assert_true(agent.cli(["login"], password=PASSWORD) == "logged in")
+  assert_true(agent.cli(["status"]).contains("SSH only"))
+  assert_true(agent.cli(["sync"]) == "synced")
+  assert_true(!agent.cli(["status"]).contains("SSH only"))
+  assert_true(agent.cli(["touchid", "remove"]) == "locked")
+  assert_true(!@fs.exists(agent.control + ".touchid"))
+  agent.assert_not_enrolled()
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  println("Touch ID: restarted locked, unlocked for signing, and removed enrollment")
 }
 
 ///|
@@ -955,7 +1056,6 @@ async fn check_restart(agent : Agent, job : String, work : String) -> Unit {
     "KeepAlive restart",
   )
   agent.wait_locked()
-  agent.assert_not_enrolled()
   run_quiet(
     host_tool("ssh-add"),
     ["-T", work + "/fixture_ssh_key.pub"],
