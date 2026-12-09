@@ -37,7 +37,10 @@ pub async fn handle_agent_control(
     "USERNAME" => control_get_field(rt, rest, "username")
     "NOTE" => control_get_field(rt, rest, "note")
     "GET" => control_get_item(rt, rest)
+    "SYNC" if rt.writing => "ERROR sync: vault write in progress"
     "SYNC" => control_sync(rt)
+    "WRITE" | "WRITE_RESOLVE" =>
+      control_write(rt, rest, resolve=cmd == "WRITE_RESOLVE")
     "STOP" if rt.unlocking => "ERROR stop: vault operation in progress"
     "STOP" => {
       rt.lock()

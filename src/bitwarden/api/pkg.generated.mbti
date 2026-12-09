@@ -11,6 +11,10 @@ pub const CLIENT_VERSION : String = "2025.10.0"
 
 pub const DEVICE_TYPE : Int32 = 8
 
+pub async fn create_cipher(Endpoints, String, @json.Json) -> @json.Json raise HttpError
+
+pub async fn create_folder(Endpoints, String, @json.Json) -> @json.Json raise HttpError
+
 pub async fn login(Endpoints, String, String, String, String?, Int32?) -> TokenRes raise HttpError
 
 pub fn parse_prelogin(@json.Json) -> PreloginRes raise ApiError
@@ -25,9 +29,15 @@ pub fn refresh_grant_body(String, String) -> String
 
 pub async fn sync(Endpoints, String) -> SyncData raise HttpError
 
+pub async fn sync_raw(Endpoints, String) -> @json.Json raise HttpError
+
 pub fn token_client_credentials_body(String, String, String, String) -> String
 
 pub fn token_password_grant_body(String, String, String, String?, Int32?) -> String
+
+pub async fn trash_cipher(Endpoints, String, String) -> Unit raise HttpError
+
+pub async fn update_cipher(Endpoints, String, String, @json.Json) -> @json.Json raise HttpError
 
 pub fn url_encode(String) -> String
 

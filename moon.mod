@@ -15,9 +15,12 @@ license = "Apache-2.0"
 
 keywords = [ ]
 
-description = "Bitwarden headless SSH agent — read-only vault, ssh-agent socket, Touch ID unlock (macOS)"
+description = "Bitwarden headless SSH agent — vault access, ssh-agent socket, Touch ID unlock (macOS)"
 
 import {
   "moonbitstack/mooncrypt@0.5.2",
+  "moonbitstack/moonurl@0.3.1",
+  "moonbitstack/moonucd@0.2.1",
+  "moonbitstack/moondate@0.2.1",
   "moonbitstack/moonseed@0.2.1",
 }

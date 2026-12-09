@@ -6,10 +6,18 @@ import {
   "moonbitlang/core/async/http",
 }
 
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/socket",
+} for "test"
+
 pkgtype(kind: "library")
 
 options(
+  targets: { "transport_test.mbt": [ "native", "wasm" ] },
   "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/socket",
     "moonbitlang/core/async/http",
     "moonbitlang/core/async/tls",
   ],

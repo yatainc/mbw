@@ -311,11 +311,42 @@ fn enc(key : Bytes, plaintext : Bytes) -> String raise {
 }
 
 ///|
+struct FixtureVault {
+  server : FixtureServer
+  token : String
+  user_key : Bytes
+  folder_id : String
+  login_id : String
+  transcript : String
+}
+
+///|
+async fn FixtureVault::ciphers(self : FixtureVault) -> Array[Json] {
+  let snapshot = @json.parse(
+    self.server.request(Get, "/api/sync", token=self.token),
+  )
+  guard field(snapshot, "ciphers") is Array(items) else {
+    fail("missing ciphers")
+  }
+  items
+}
+
+///|
+async fn FixtureVault::cipher(self : FixtureVault, id : String) -> Json {
+  for item in self.ciphers() {
+    if field(item, "id") == @json.to_json(id) {
+      return item
+    }
+  }
+  fail("expected cipher missing from Vaultwarden sync")
+}
+
+///|
 async fn register(
   server : FixtureServer,
   work : String,
   keygen : String,
-) -> String {
+) -> FixtureVault {
   let password = @utf8.encode(PASSWORD)
   let master = @pbkdf2.key(
     password,
@@ -427,7 +458,52 @@ async fn register(
     "encryptedFor": owner,
   }
   let _ = server.request(Post, "/api/ciphers", body=note.stringify(), token~)
-  transcript
+  let folder : Json = { "name": enc(user_key, b"fixture folder") }
+  let folder_id = text(
+    field(
+      @json.parse(
+        server.request(Post, "/api/folders", body=folder.stringify(), token~),
+      ),
+      "id",
+    ),
+  )
+  let item_key = @moonseed.bytes(64, @system.source)
+  let login_item : Json = {
+    "type": 1,
+    "name": enc(item_key, b"fixture login"),
+    "key": enc(user_key, item_key),
+    "folderId": folder_id,
+    "encryptedFor": owner,
+    "favorite": true,
+    "notes": enc(item_key, b"keep fixture notes"),
+    "fields": [
+      {
+        "type": 0,
+        "name": enc(item_key, b"fixture field"),
+        "value": enc(item_key, b"keep value"),
+      },
+    ],
+    "login": {
+      "username": enc(item_key, b"first user"),
+      "password": enc(item_key, b"fixture old password"),
+      "totp": enc(item_key, b"JBSWY3DP"),
+      "uris": [{ "uri": enc(item_key, b"https://old.invalid/"), "match": 4 }],
+    },
+  }
+  let login_id = text(
+    field(
+      @json.parse(
+        server.request(
+          Post,
+          "/api/ciphers",
+          body=login_item.stringify(),
+          token~,
+        ),
+      ),
+      "id",
+    ),
+  )
+  { server, token, user_key, folder_id, login_id, transcript, }
 }
 
 ///|
@@ -519,7 +595,11 @@ fn Agent::args(self : Agent) -> Array[String] {
 }
 
 ///|
-async fn Agent::write_config(self : Agent, url : String, email~ : String = EMAIL) -> Unit {
+async fn Agent::write_config(
+  self : Agent,
+  url : String,
+  email~ : String = EMAIL,
+) -> Unit {
   let cfg : Json = {
     "base_url": url,
     "email": email,
@@ -591,42 +671,79 @@ async fn Agent::assert_not_enrolled(self : Agent) -> Unit {
 }
 
 ///|
-fn Agent::terminal_args(self : Agent, verb : String) -> (Array[String], Map[String, String]) {
+fn Agent::terminal_args(
+  self : Agent,
+  words : Array[String],
+) -> (Array[String], Map[String, String]) {
   let environment = self.environment.copy()
-  environment["MBW_E2E_CLI"] = self.cli
-  environment["MBW_E2E_VERB"] = verb
   let args = if @async.platform is MacOS {
-    ["-q", "/dev/null", self.cli, verb]
+    ["-q", "/dev/null", self.cli] + words
   } else {
-    ["-qefc", "exec \"$MBW_E2E_CLI\" \"$MBW_E2E_VERB\"", "/dev/null"]
+    let shell = ["exec"]
+    for i, arg in [self.cli] + words {
+      environment["MBW_E2E_ARG_\{i}"] = arg
+      shell.push("\"$MBW_E2E_ARG_\{i}\"")
+    }
+    ["-qefc", shell.join(" "), "/dev/null"]
   }
   (args, environment)
 }
 
 ///|
 async fn Agent::interactive_unlock(self : Agent, ok~ : Bool = true) -> String {
-  let (args, environment) = self.terminal_args("unlock")
+  let (args, environment) = self.terminal_args(["unlock"])
   run(host_tool("script"), args, environment~, ok~, timeout=60000)
 }
 
 ///|
-async fn Agent::prompt_login(self : Agent) -> Unit {
-  let (args, extra_env) = self.terminal_args("login")
+async fn Agent::prompt(
+  self : Agent,
+  words : Array[String],
+  dialogue : Array[(String, String)],
+  ok~ : Bool = true,
+  before_first_answer? : async () -> Unit,
+) -> String {
+  let (args, extra_env) = self.terminal_args(words)
+  let mut transcript = ""
   @async.with_timeout(20000) <| () => {
     @async.with_task_group() <| group => {
-      let child = @process.spawn(group, host_tool("script"), args,
-        extra_env~, inherit_env=false, stdin=@process.FeedFromParent,
-        stdout=@process.Collect, stderr=@process.Discard,
+      let child = @process.spawn(
+        group,
+        host_tool("script"),
+        args,
+        extra_env~,
+        inherit_env=false,
+        stdin=@process.FeedFromParent,
+        stdout=@process.Collect,
+        stderr=@process.Discard,
       )
       defer child.stdout.close()
       defer child.stdin.close()
-      assert_true(child.stdout.read_until(b"Master password: ") is Some(_))
-      child.stdin.write(@utf8.encode(PASSWORD + "\n"))
-      let output = @utf8.decode(child.stdout.read_all())
-      assert_true(child.wait() == 0)
-      assert_true(!output.contains(PASSWORD) && output.contains("logged in"))
+      let output = StringBuilder()
+      for i, turn in dialogue {
+        let (prompt, answer) = turn
+        guard child.stdout.read_until(@utf8.encode(prompt)) is Some(preceding) else {
+          fail("\{words[0]} exited before its terminal prompt")
+        }
+        output.write_string(@utf8.decode(preceding))
+        if i == 0 && before_first_answer is Some(action) {
+          action()
+        }
+        child.stdin.write(@utf8.encode(answer + "\n"))
+      }
+      output.write_string(@utf8.decode(child.stdout.read_all()))
+      transcript = output.to_string()
+      for (_, answer) in dialogue {
+        for line in answer.split("\n") {
+          if line.length() > 1 {
+            assert_true(!transcript.contains(line))
+          }
+        }
+      }
+      assert_true((child.wait() == 0) == ok)
     }
   }
+  transcript
 }
 
 ///|
@@ -710,7 +827,7 @@ async fn compare_rbw(
   group : @async.TaskGroup,
   work : String,
   server : FixtureServer,
-) -> Unit {
+) -> Map[String, String] {
   let isolated : Map[String, String] = {
     "HOME": work,
     "PATH": @env.get_env_var("PATH").unwrap_or("/usr/bin:/bin"),
@@ -763,6 +880,7 @@ async fn compare_rbw(
       timeout=30000,
     ),
   )
+  isolated
 }
 
 ///|
@@ -774,10 +892,8 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   let keygen = host_tool("ssh-keygen")
   let ca = if opts.tls { Some(certificates(work)) } else { None }
   let server = start_vault(group, work, opts.docker, ca)
-  let transcript = register(server, work, keygen)
-  if opts.rbw {
-    compare_rbw(group, work, server)
-  }
+  let vault = register(server, work, keygen)
+  let rbw = if opts.rbw { Some(compare_rbw(group, work, server)) } else { None }
   let base = work + "/.config/mbw"
   @fs.mkdir(base, recursive=true, permission=0o700)
   let ssh = base + "/agent.sock"
@@ -786,9 +902,9 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   let environment = @env.get_env_vars()
   for
     key in [
-      "MBW_PASSWORD", "MBW_SE_HELPER", "MBW_CA_FILE", "SSL_CERT_FILE", "SSL_CERT_DIR",
-      "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG",
-      "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+      "MBW_AGENT", "MBW_PASSWORD", "MBW_SE_HELPER", "MBW_CA_FILE", "SSL_CERT_FILE",
+      "SSL_CERT_DIR", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+      "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
     ] {
     environment.remove(key)
   }
@@ -838,7 +954,7 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
     if opts.helper is Some(_) {
       println("Approve Touch ID when asked to create the E2E test key.")
     }
-    verify_vault(agent, work, transcript, enroll)
+    verify_vault(agent, work, vault, enroll)
   }
   if opts.launchd {
     let job = launch_job(group, work, agent, trusted)
@@ -846,7 +962,7 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
     verify()
     check_restart(agent, job, work)
     if enroll {
-      verify_retained_touchid(agent, work, cancel)
+      verify_retained_touchid(agent, work, cancel, vault)
       check_restart(agent, job, work)
     }
     agent.assert_not_enrolled()
@@ -858,12 +974,33 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   } else {
     agent.with_direct(trusted, verify)
     if enroll {
-      agent.write_config(server.url, email="different-fixture-account@example.com")
+      agent.write_config(
+        server.url,
+        email="different-fixture-account@example.com",
+      )
       agent.with_direct(trusted, () => agent.assert_not_enrolled())
       agent.write_config(server.url)
-      agent.with_direct(trusted, () => verify_retained_touchid(agent, work, cancel))
+      agent.with_direct(trusted, () => {
+        verify_retained_touchid(agent, work, cancel, vault)
+      })
       agent.with_direct(trusted, () => agent.assert_not_enrolled())
     }
+  }
+  if rbw is Some(profile) {
+    run_quiet("rbw", ["sync"], environment=profile)
+    assert_true(
+      run("rbw", ["get", vault.login_id], environment=profile) ==
+      "fixture rotated password",
+    )
+    run_quiet(
+      "rbw",
+      ["get", "fixture writable note"],
+      environment=profile,
+      ok=false,
+    )
+    println(
+      "rbw: independently decrypted the edited login; trashed note not found",
+    )
   }
   run_quiet(host_tool("ssh-add"), ["-l"], environment~, ok=false)
   println(
@@ -890,7 +1027,7 @@ async fn Agent::unlock(self : Agent, enroll~ : Bool = false) -> Unit {
 async fn verify_vault(
   agent : Agent,
   work : String,
-  transcript : String,
+  vault : FixtureVault,
   enroll : Bool,
 ) -> Unit {
   let keygen = host_tool("ssh-keygen")
@@ -910,7 +1047,10 @@ async fn verify_vault(
     run_quiet("/bin/chmod", ["+a", "everyone allow delete", directory])
     let result = command(agent.cli, ["status"], environment~)
     run_quiet("/bin/chmod", ["-a", "everyone allow delete", directory])
-    assert_true(result.exit_code != 0 && result.stdout_text().contains("agent: not running"))
+    assert_true(
+      result.exit_code != 0 &&
+      result.stdout_text().contains("agent: not running"),
+    )
   }
   run_quiet(ssh_add, ["-l"], environment~, ok=false)
   agent.assert_not_enrolled()
@@ -920,14 +1060,23 @@ async fn verify_vault(
     .has_prefix("ERROR unlock: login failed"),
   )
   assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
-  assert_true(agent.cli(["login"], password="", ok=false).contains("password is empty"))
-  agent.prompt_login()
+  assert_true(
+    agent.cli(["login"], password="", ok=false).contains("password is empty"),
+  )
+  assert_true(
+    agent
+    .prompt(["login"], [("Master password: ", PASSWORD)])
+    .contains("logged in"),
+  )
   assert_true(agent.cli(["status"]).has_prefix("locked; server: logged in"))
+  agent.reject_write(vault)
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   assert_true(agent.cli(["sync"]) == "synced")
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   agent.unlock(enroll~)
   assert_true(agent.cli(["sync"]) == "synced")
+  verify_writes(agent, vault)
+  let transcript = vault.transcript
   guard transcript.split(" ").collect()[:] is [_, fingerprint, ..] else {
     fail("missing fingerprint")
   }
@@ -961,7 +1110,9 @@ async fn verify_vault(
     ],
     input=content,
   )
-  assert_true(agent.cli(["note", "mbw-e2e-note"]) == "fixture line 1\n\nfixture line 3")
+  assert_true(
+    agent.cli(["note", "mbw-e2e-note"]) == "fixture line 1\n\nfixture line 3",
+  )
   verify_git_signature(work, environment)
   assert_true(agent.cli(["lock"]) == "locked")
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
@@ -969,12 +1120,225 @@ async fn verify_vault(
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   if enroll {
     assert_true(agent.cli(["status"]).contains("touchid: enrolled"))
-    assert_true(agent.cli(["unlock"], ok=false).contains("no interactive terminal"))
+    assert_true(
+      agent.cli(["unlock"], ok=false).contains("no interactive terminal"),
+    )
   }
 }
 
 ///|
-async fn verify_git_signature(work : String, environment : Map[String, String]) -> Unit {
+async fn Agent::reject_write(self : Agent, vault : FixtureVault) -> Unit {
+  let before = vault.cipher(vault.login_id)
+  let count = vault.ciphers().length()
+  ignore(self.cli(["remove", vault.login_id, "--yes"], ok=false))
+  ignore(
+    self.prompt(
+      ["add", "forbidden fixture", "--note"],
+      [(NOTES_PROMPT, "fixture forbidden text\n.")],
+      ok=false,
+    ),
+  )
+  assert_true(
+    vault.ciphers().length() == count && vault.cipher(vault.login_id) == before,
+  )
+}
+
+///|
+fn plain(key : Bytes, value : Json) -> Bytes raise {
+  guard value is String(s) &&
+    s.strip_prefix("2.") is Some(body) &&
+    body.split("|").collect()[:] is [iv64, data64, tag64] else {
+    fail("expected authenticated fixture ciphertext")
+  }
+  let iv = @base64.decode(iv64)
+  let data = @base64.decode(data64)
+  assert_true(@hmac.mac(key[32:], iv + data, sha256) == @base64.decode(tag64))
+  @mode.unpad(16, @mode.Cbc::new(@aes.Cipher::new(key[:32]), iv).decrypt(data))
+}
+
+///|
+fn FixtureVault::item_key(self : FixtureVault, item : Json) -> Bytes raise {
+  match item {
+    { "key": String(_) as key, .. } => plain(self.user_key, key)
+    _ => self.user_key
+  }
+}
+
+///|
+async fn FixtureVault::only_new(
+  self : FixtureVault,
+  before : Array[Json],
+) -> Json {
+  let ids : Set[String] = Set([])
+  for item in before {
+    ids.add(text(field(item, "id")))
+  }
+  let added = []
+  for item in self.ciphers() {
+    if !ids.contains(text(field(item, "id"))) {
+      added.push(item)
+    }
+  }
+  guard added[:] is [item] else { fail("expected exactly one new server item") }
+  item
+}
+
+///|
+const NOTES_PROMPT = "double a leading .):"
+
+///|
+const CHOICE = "(default keep): "
+
+///|
+async fn verify_writes(agent : Agent, vault : FixtureVault) -> Unit {
+  let before = vault.ciphers()
+  let seeded = vault.cipher(vault.login_id)
+  let args = [
+    "add", "fixture login", "second user", "--folder", "fixture folder", "--uri",
+    "https://one.invalid/", "--uri", "https://two.invalid/",
+  ]
+  run_quiet(
+    agent.cli,
+    args,
+    input=b"fixture piped password\nfixture piped notes\n.\n",
+    environment=agent.environment,
+    ok=false,
+  )
+  assert_true(vault.ciphers().length() == before.length())
+  ignore(
+    agent.prompt(args, [
+      ("Item password: ", "fixture added password"),
+      (NOTES_PROMPT, "fixture login note\n."),
+    ]),
+  )
+  let added = vault.only_new(before)
+  let added_id = text(field(added, "id"))
+  let key = vault.item_key(added)
+  guard added
+    is {
+      "type": Number(1, ..),
+      "name": name,
+      "folderId": String(folder),
+      "notes": notes,
+      "login": {
+        "username": username,
+        "password": password,
+        "uris": [{ "uri": a, .. }, { "uri": b, .. }],
+        ..
+      },
+      ..
+    } else {
+    fail("unexpected server login")
+  }
+  assert_true(folder == vault.folder_id)
+  for
+    (value, expected) in [
+      (name, b"fixture login"),
+      (username, b"second user"),
+      (notes, b"fixture login note"),
+      (password, b"fixture added password"),
+      (a, b"https://one.invalid/"),
+      (b, b"https://two.invalid/"),
+    ] {
+    assert_true(plain(key, value) == expected)
+  }
+  assert_true(agent.cli(["sync"]) == "synced")
+  ignore(agent.cli(["remove", "fixture login", "--yes"], ok=false))
+  assert_true(
+    vault.cipher(added_id) == added && vault.cipher(vault.login_id) == seeded,
+  )
+
+  ignore(
+    agent.prompt(
+      [
+        "edit", "FIXTURE LOGIN", "FIRST USER", "--folder", "FIXTURE FOLDER", "-i",
+      ],
+      [
+        (CHOICE, "r"),
+        ("Item password: ", "fixture rotated password"),
+        (CHOICE, ""),
+      ],
+    ),
+  )
+  let edited = vault.cipher(vault.login_id)
+  for k in ["name", "key", "folderId", "favorite", "fields", "notes"] {
+    assert_true(field(edited, k) == field(seeded, k))
+  }
+  let login = field(edited, "login")
+  for k in ["username", "uris", "totp"] {
+    assert_true(field(login, k) == field(field(seeded, "login"), k))
+  }
+  let key = vault.item_key(edited)
+  assert_true(
+    plain(key, field(login, "password")) == b"fixture rotated password",
+  )
+  guard field(edited, "passwordHistory")
+    is Array([{ "password": previous, "lastUsedDate": String(date), .. }]) else {
+    fail("missing server password history")
+  }
+  assert_true(
+    !date.is_empty() && plain(key, previous) == b"fixture old password",
+  )
+  assert_true(vault.cipher(added_id) == added)
+  ignore(agent.cli(["remove", "https://two.invalid/", "--yes"]))
+  assert_true(field(vault.cipher(added_id), "deletedDate") is String(_))
+  assert_true(agent.cli(["sync"]) == "synced")
+  assert_true(
+    agent.cli(["password", "fixture login"]) == "fixture rotated password",
+  )
+
+  let before = vault.ciphers()
+  let note = "fixture writable note"
+  let long_line = "fixture line one".repeat(64)
+  ignore(
+    agent.prompt(["add", note, "--note", "--folder", "new fixture folder"], [
+      (NOTES_PROMPT, long_line + "\n\nfixture line three\n."),
+    ]),
+  )
+  let added = vault.only_new(before)
+  guard added
+    is {
+      "type": Number(2, ..),
+      "secureNote": { "type": Number(0, ..), .. },
+      "folderId": String(folder),
+      "id": String(id),
+      ..
+    } else {
+    fail("unexpected server secure note")
+  }
+  assert_true(!folder.is_empty() && folder != vault.folder_id)
+  assert_true(agent.cli(["sync"]) == "synced")
+  assert_true(agent.cli(["note", note]) == long_line + "\n\nfixture line three")
+  // The first CLI has resolved the ID and revision. A second CLI edits the
+  // same item while confirmation is pending; the stale removal must fail.
+  ignore(
+    agent.prompt(["remove", id], [("Type yes: ", "yes")], ok=false, before_first_answer=() => {
+      ignore(
+        agent.prompt(["edit", note, "--folder", "new fixture folder"], [
+          (CHOICE, "r"),
+          (NOTES_PROMPT, "fixture revised note\n."),
+        ]),
+      )
+    }),
+  )
+  assert_true(agent.cli(["sync"]) == "synced")
+  assert_true(agent.cli(["note", note]) == "fixture revised note")
+  ignore(agent.cli(["remove", id], ok=false))
+  assert_true(field(vault.cipher(id), "deletedDate") is Null)
+  ignore(agent.cli(["remove", id, "--yes"]))
+  assert_true(field(vault.cipher(id), "deletedDate") is String(_))
+  assert_true(agent.cli(["sync"]) == "synced")
+  ignore(agent.cli(["note", note], ok=false))
+  println(
+    "Writes: login and secure note changes verified against Vaultwarden; history retained, ambiguous removal refused, items in trash",
+  )
+}
+
+///|
+async fn verify_git_signature(
+  work : String,
+  environment : Map[String, String],
+) -> Unit {
   let repo = work + "/git-signing"
   @fs.mkdir(repo, allow_existing=true)
   let keygen = host_tool("ssh-keygen")
@@ -1011,15 +1375,33 @@ async fn verify_git_signature(work : String, environment : Map[String, String]) 
 }
 
 ///|
-async fn verify_retained_touchid(agent : Agent, work : String, cancel : String?) -> Unit {
+async fn verify_retained_touchid(
+  agent : Agent,
+  work : String,
+  cancel : String?,
+  vault : FixtureVault,
+) -> Unit {
   let ssh_add = host_tool("ssh-add")
   let public_file = work + "/fixture_ssh_key.pub"
   let environment = agent.environment
   assert_true(agent.cli(["status"]).contains("touchid: enrolled"))
   let saved = @fs.read_text(agent.control + ".touchid")
-  assert_true(!saved.contains(PASSWORD) && !saved.contains("BEGIN OPENSSH PRIVATE KEY"))
+  assert_true(
+    !saved.contains(PASSWORD) && !saved.contains("BEGIN OPENSSH PRIVATE KEY"),
+  )
   let enrollment = @json.parse(saved)
-  guard enrollment is { "cache": { "snapshot": { "profile": { "key": String(marker), .. }, "cipher_entries": Array(ciphers), .. }, .. }, .. } else {
+  guard enrollment
+    is {
+      "cache": {
+        "snapshot": {
+          "profile": { "key": String(marker), .. },
+          "cipher_entries": Array(ciphers),
+          ..
+        },
+        ..
+      },
+      ..
+    } else {
     fail("invalid signing enrollment shape")
   }
   assert_true(marker.has_prefix("sha256:") && ciphers.length() == 1)
@@ -1028,7 +1410,9 @@ async fn verify_retained_touchid(agent : Agent, work : String, cancel : String?)
   } else {
     println("Cancel the E2E Touch ID unlock prompt.")
   }
-  assert_true(agent.interactive_unlock(ok=false).contains("authentication failed"))
+  assert_true(
+    agent.interactive_unlock(ok=false).contains("authentication failed"),
+  )
   assert_true(agent.cli(["status"]).has_prefix("locked"))
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   if cancel is Some(marker) {
@@ -1038,19 +1422,32 @@ async fn verify_retained_touchid(agent : Agent, work : String, cancel : String?)
   }
   assert_true(agent.interactive_unlock().contains("unlocked"))
   assert_true(agent.cli(["status"]).contains("SSH only"))
-  assert_true(agent.cli(["note", "mbw-e2e-note"], ok=false).contains("SSH-only"))
+  assert_true(
+    agent.cli(["note", "mbw-e2e-note"], ok=false).contains("SSH-only"),
+  )
+  agent.reject_write(vault)
   assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
   run_quiet(ssh_add, ["-T", public_file], environment~)
   verify_git_signature(work, environment)
   assert_true(agent.cli(["login"], password=PASSWORD) == "logged in")
   assert_true(agent.cli(["status"]).contains("SSH only"))
+  agent.reject_write(vault)
   assert_true(agent.cli(["sync"]) == "synced")
   assert_true(!agent.cli(["status"]).contains("SSH only"))
+  assert_true(agent.cli(["remove", "mbw-e2e-ssh-key", "--yes"]) == "trashed")
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  if cancel is Some(_) {
+    assert_true(agent.cli(["lock"]) == "locked")
+    assert_true(agent.interactive_unlock().contains("unlocked"))
+    run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  }
   assert_true(agent.cli(["touchid", "disable"]) == "locked")
   assert_true(!@fs.exists(agent.control + ".touchid"))
   agent.assert_not_enrolled()
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
-  println("Touch ID: restarted locked, unlocked for signing, and removed enrollment")
+  println(
+    "Touch ID: restarted locked, unlocked for signing, and removed enrollment",
+  )
 }
 
 ///|
@@ -1083,16 +1480,12 @@ async fn main {
     let enrollment = @fs.realpath(work) + "/.config/mbw/control.sock.touchid"
     let scope = @hex.encode(@sha2.hash(@utf8.encode(enrollment)))
     println("If interrupted, run this test helper with `reset \{scope}`.")
-    try @async.with_task_group(group => check(group, work, opts)) catch {
-      failure => {
-        @async.protect_from_cancel(() => {
-          run_quiet(helper, ["reset", scope], timeout=65000) catch {
-            _ => println("CTK cleanup not verified; retry `reset \{scope}`.")
-          }
-        })
-        raise failure
+    errdefer @async.protect_from_cancel(() => {
+      run_quiet(helper, ["reset", scope], timeout=65000) catch {
+        _ => println("CTK cleanup not verified; retry `reset \{scope}`.")
       }
-    }
+    })
+    @async.with_task_group(group => check(group, work, opts))
   } else {
     @async.with_task_group(group => check(group, work, opts))
   }

@@ -40,8 +40,8 @@
 
 | 機能 | bw 公式 | rbw | kierandrewett |
 |---|---|---|---|
-| 項目作成/編集/削除 | ✅ create/edit/delete(template+jq+encode 流儀) | ✅ add/generate/edit/remove/restore **※Vaultwarden 1.37+ で 422(#386 未マージ)** | ❌(読み取り専用) |
-| SSH 鍵の vault 登録 | ✅(type=5 で create) | ✅ | ✅ **`import`: ~/.ssh の既存鍵をスキャン→vault に取込み**(stdin 経由・dry-run 付き) |
+| 項目作成/編集/削除 | ✅ create/edit/delete(template+jq+encode 流儀) | ✅ add/generate/edit/remove（1.15.0にrestoreはない。Vaultwarden 1.37系への新規登録にはencryptedForが必要） | ❌(読み取り専用) |
+| SSH 鍵の vault 登録 | ✅(type=5 で create) | ❌ `add` はログイン項目のみ | ✅ **`import`: ~/.ssh の既存鍵をスキャン→vault に取込み**(stdin 経由・dry-run 付き) |
 | 鍵のホットリロード | — | ✅(sync で自動) | ✅ `refresh` コマンド(control socket・再起動不要) |
 
 ## D. SSH agent・署名
@@ -84,7 +84,7 @@
 1. **ログイン: API key 認証のみ**(client_id/secret は env または config。TOTP 2FA は環境変数で渡せる)
    - 2FA は TOTP のみ対応。API key 認証は 2FA 回避兼 BOT 検出対策(bw/rbw/kier の 3 実装が全てこの路線)
 2. **unlock: master password は env / ファイル / stdin の 3 経路** — pinentry プロトコルは実装しない(bw の `--passwordenv/--passwordfile` を正式採用。rbw 最大の headless 弱点を最初から排除)
-3. **読み取り専用**: prelogin → login → sync → 復号(get)。書き込み API は持たない → Vaultwarden 422 問題を構造的に回避
+3. **初期設計は読み取り専用**。現在の `add` / `edit` / `remove` の仕様は AGENTS.md §2、参照実装との差分は [vault-writes.md](vault-writes.md)。
 4. **SSH 鍵アイテム対応**: private_key / public_key / fingerprint の復号と取得(`get sshkey <name>` + `--raw`)
 5. **ssh-agent サーブ**: Unix ソケット、標準プロトコル、Ed25519 + RSA-SHA2 署名(SHA-1 拒否)、ssh-add / ssh-keygen -Y sign / ssh 認証が通ること
 6. **デーモン**: `--no-daemonize`(systemd --user 用)とフォアグラウンド両対応。`refresh` 相当のホットリロード(control socket)は kierandrewett 方式を採用
@@ -95,7 +95,7 @@
 ### 意図的に落とす(MVP 外)
 
 - pinentry、SSO、FIDO2/Duo、複数プロファイル、バックグラウンド通知 sync(ポーリングのみ)、attachment、TOTP 項目表示、Send、report、export/import、クリップボード、org 管理操作
-- 書き込み全般(add/edit/import は将来検討 — 書き込みを持った瞬間 Vaultwarden 互換の追随コストが復活する)
+- 一括import・完全削除など、`add` / `edit` / `remove` の範囲外の書き込み
 
 ### 未決定(実装前に決める)
 

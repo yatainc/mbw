@@ -147,12 +147,13 @@ fn hex_byte(c : Byte) -> String {
 }
 
 ///|
-async fn request_json(
+async fn request(
   verb : @http.RequestMethod,
   url : String,
   headers : @http.Headers,
   body? : String,
-) -> @json.Json raise HttpError {
+  empty_response~ : Bool = false,
+) -> Bytes raise HttpError {
   guard url.split_once("://") is Some((scheme, rest)) &&
     rest.split_once("/") is Some((authority, path)) else {
     raise RequestFailed("invalid server URL")
@@ -177,13 +178,31 @@ async fn request_json(
       conn.text.write(text)
     }
     let response = conn.end_request()
-    (response.code, if response.code == 200 { conn.read_all() } else { b"" })
+    (
+      response.code,
+      if response.code == 200 && !empty_response {
+        conn.read_all()
+      } else {
+        b""
+      },
+    )
   } catch {
     _ => raise RequestFailed("request failed")
   }
-  if status != 200 {
+  if status != 200 && !(empty_response && status == 204) {
     raise Status(status)
   }
+  response
+}
+
+///|
+async fn request_json(
+  verb : @http.RequestMethod,
+  url : String,
+  headers : @http.Headers,
+  body? : String,
+) -> Json raise HttpError {
+  let response = request(verb, url, headers, body?)
   @json.parse(@utf8.decode(response)) catch {
     _ => raise BadResponse("invalid JSON")
   }
@@ -235,14 +254,22 @@ pub async fn login(
 
 ///|
 /// makes Vaultwarden include SSH key ciphers.
+pub async fn sync_raw(
+  endpoints : Endpoints,
+  access_token : String,
+) -> Json raise HttpError {
+  request_json(Get, endpoints.api + "/sync", {
+    "Authorization": "Bearer \{access_token}",
+    "Bitwarden-Client-Version": CLIENT_VERSION,
+  })
+}
+
+///|
 pub async fn sync(
   endpoints : Endpoints,
   access_token : String,
 ) -> SyncData raise HttpError {
-  let j = request_json(Get, endpoints.api + "/sync", {
-    "Authorization": "Bearer \{access_token}",
-    "Bitwarden-Client-Version": CLIENT_VERSION,
-  })
+  let j = sync_raw(endpoints, access_token)
   parse_sync(j) catch {
     _ => raise HttpError::BadResponse("sync: parse failed")
   }

@@ -30,7 +30,10 @@ static void interrupt_prompt(int sig) {
     interrupted = sig;
 }
 
-int32_t mbw_read_password(uint8_t* out, int32_t capacity) {
+enum prompt_mode { MASTER_PASSWORD, ITEM_LINE, ITEM_NOTES };
+
+static int32_t read_hidden(uint8_t* out, int32_t capacity,
+                           const uint8_t* prompt, size_t prompt_len, enum prompt_mode mode) {
     int fd = open_terminal();
     if (fd < 0) return -1;
     struct termios original;
@@ -40,6 +43,12 @@ int32_t mbw_read_password(uint8_t* out, int32_t capacity) {
     }
     struct termios hidden = original;
     hidden.c_lflag = (hidden.c_lflag | ICANON | ISIG) & ~(ECHO | ECHONL);
+    // Canonical input can silently truncate a pasted line before read() sees it.
+    if (mode != MASTER_PASSWORD) {
+        hidden.c_lflag &= ~ICANON;
+        hidden.c_cc[VMIN] = 1;
+        hidden.c_cc[VTIME] = 0;
+    }
     const int signals[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGTTIN, SIGTTOU };
     struct sigaction old[sizeof(signals) / sizeof(*signals)];
     struct sigaction action = { .sa_handler = interrupt_prompt };
@@ -51,8 +60,8 @@ int32_t mbw_read_password(uint8_t* out, int32_t capacity) {
         if (sigaction(signals[count], &action, &old[count]) < 0) goto done;
     }
     if (interrupted || tcsetattr(fd, TCSAFLUSH, &hidden) < 0) goto done;
-    static const char prompt[] = "Master password: ";
-    if (!interrupted && write(fd, prompt, sizeof(prompt) - 1) == sizeof(prompt) - 1) {
+    if (!interrupted && write(fd, prompt, prompt_len) == (ssize_t)prompt_len) {
+        size_t used = 0, start = 0;
         while (!interrupted && fd < FD_SETSIZE) {
             fd_set readable;
             FD_ZERO(&readable);
@@ -61,10 +70,34 @@ int32_t mbw_read_password(uint8_t* out, int32_t capacity) {
             int ready = pselect(fd + 1, &readable, NULL, NULL, &poll, NULL);
             if (ready < 0) break;
             if (!ready) continue;
-            ssize_t n = read(fd, out, (size_t)capacity);
-            if (n > 0 && out[n - 1] == '\n' && !memchr(out, 0, (size_t)n))
-                len = (int32_t)n - 1;
-            break;
+            if (mode == MASTER_PASSWORD) {
+                ssize_t n = read(fd, out, (size_t)capacity);
+                if (n > 0 && out[n - 1] == '\n' && !memchr(out, 0, (size_t)n)) len = (int32_t)n - 1;
+                break;
+            }
+            uint8_t ch;
+            if (read(fd, &ch, 1) != 1 || ch == 0 || ch == original.c_cc[VEOF]) break;
+            if (ch == original.c_cc[VERASE] || ch == '\b') {
+                if (used > start) {
+                    do { used--; } while (used > start && (out[used] & 0xc0) == 0x80);
+                }
+                continue;
+            }
+            if (ch == original.c_cc[VKILL]) { used = start; continue; }
+            if (ch == '\n') {
+                if (mode == ITEM_LINE) { len = (int32_t)used; break; }
+                if (used == start + 1 && out[start] == '.') {
+                    len = start ? (int32_t)start - 1 : 0;
+                    break;
+                }
+                if (used >= start + 2 && out[start] == '.' && out[start + 1] == '.') {
+                    memmove(out + start, out + start + 1, used - start - 1);
+                    used--;
+                }
+            }
+            if (used >= (size_t)capacity) break;
+            out[used++] = ch;
+            if (ch == '\n') start = used;
         }
     }
     while (tcsetattr(fd, TCSAFLUSH, &original) < 0 && errno == EINTR) {}
@@ -77,4 +110,14 @@ done:
     }
     close(fd);
     return interrupted ? -1 : len;
+}
+
+int32_t mbw_read_password(uint8_t* out, int32_t capacity) {
+    static const uint8_t prompt[] = "Master password: ";
+    return read_hidden(out, capacity, prompt, sizeof(prompt) - 1, MASTER_PASSWORD);
+}
+
+int32_t mbw_write_prompt(uint8_t* out, int32_t capacity, const uint8_t* prompt,
+                         int32_t prompt_len, int32_t multiline) {
+    return read_hidden(out, capacity, prompt, (size_t)prompt_len, multiline ? ITEM_NOTES : ITEM_LINE);
 }

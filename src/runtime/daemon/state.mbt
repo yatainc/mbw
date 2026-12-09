@@ -29,6 +29,7 @@ pub(all) struct AgentRuntime {
   priv mut touchid_cache : TouchIdCache?
   priv mut touchid_path : String?
   priv mut unlocking : Bool
+  priv mut writing : Bool
 }
 
 ///|
@@ -45,6 +46,7 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
     touchid_cache: None,
     touchid_path: None,
     unlocking: false,
+    writing: false,
   }
 }
 

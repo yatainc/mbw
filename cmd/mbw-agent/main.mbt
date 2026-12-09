@@ -243,7 +243,7 @@ async fn main {
   }
 
   rt.load_touchid(control_socket)
-  for operation in ["list", "sign", "read", "totp"] {
+  for operation in ["list", "sign", "read", "totp", "write"] {
     rt.policy.allow("*", operation)
   }
 

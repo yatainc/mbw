@@ -5,7 +5,7 @@ AIエージェントはここから指示を引用する。詳細調査は `docs
 
 ## 1. mbw とは
 
-MoonBit で書く Bitwarden クライアント。**読み取り専用**(prelogin/login/sync/復号)の vault アクセスと
+MoonBit で書く Bitwarden クライアント。prelogin/login/sync/復号と、範囲を限定した書き込みを行う vault アクセスと
 ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供給する。ランタイム依存は最小
 (moonbitlang/core + mooncrypt + moonseed + ~40行のC stub + Swift SE ヘルパー)。
 
@@ -18,7 +18,7 @@ ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供�
 
 | 決定 | 内容 |
 |---|---|
-| 読み取り専用 | 書き込み API を持たない。Vaultwarden 1.37+ の 422 問題を構造的に回避 |
+| vault書き込み | rbw 1.15.0 の `add`・`edit`・`remove` の操作範囲を目標にする（`generate` は対象外）。`add` はログイン・セキュアノート、複数URI、既存/新規フォルダ。`edit` はログインのパスワード・ノート、セキュアノート本文。個人・編集権限のある共有項目の暗号鍵・未編集データ・履歴を保持。`remove` は型にかかわらず対象を確認してゴミ箱へ移す（bwの既定、完全削除なし）。名前/URI/UUID・ユーザー・フォルダで一意に選択。全操作にオンライン認証とフル解錠を要求し、SSH専用では拒否。本文や項目パスワードをargv・通常stdin・一時ファイル・ログに載せない。サーバー応答不明時は自動再送しない。隔離Vaultwardenで再同期後の結果を検証する |
 | 認証 | マスターパスワード(password grant)。API key認証は将来項目。2FA(TOTP)は将来項目 |
 | login / unlock / sync | `login` はサーバー認証のみ。`unlock` は `MBW_PASSWORD` → 対話端末のTouch ID → 端末の非表示パスワード入力。設定済みの空値・認証失敗・キャンセルはフォールバックしない。非対話では環境変数がなければ失敗。パスワード解錠はログイン・同期を一括実施できる。`sync` はプロンプトも解錠もせず、トークンがなければ `login` を案内する。`lock` は署名・復号を止めるが、メモリ内のログインは維持する |
 | Touch ID | **SecKey ECIES 方式**(macOS): `/usr/sbin/sc_auth create-ctk-identity -k p-256-ne -t bio` で登録専用のSecure Enclave鍵を作成・永続化し、CryptoTokenKitから取得して `SecKeyCreateEncryptedData/SecKeyCreateDecryptedData` でuser_keyをwrap/unwrapする。指紋セット変更では自動失効しない。MacのアカウントでTouch IDを登録できる人をSSH解錠の信頼境界に含める。手動で失効させるには `mbw touchid disable` を使う。Linux/headlessはTouch IDなしで動作 |
@@ -50,7 +50,9 @@ moon add <pkg>                   # 依存追加(mooncakes)
 - テスト原則: **自己申告ではなく観測に assert**。verify loop は実バイナリの入出力トランスクリプトを
   比較する。rbw がオラクルとなる場面は隔離したテスト vault で bit-for-bit 比較し、鍵を表示しない。
 - quickcheck はコーデック往復などに使う(`moonbitlang/core/quickcheck`)
+- 書き込み時の履歴日時は既存の推移依存 moondate@0.2.1 を直接使用する（UTC ISO 8601）。
 - 依存の追加・バージョン変更は AGENTS.md この節に記録する
+- 書き込み対象の選択には moonurl@0.3.1（WHATWG URL 解析）と moonucd@0.2.1（Unicode 小文字変換）を使う。
 
 ## 4. マイルストーン(Phase P1=オフライン移植 → Phase P2=e2e)
 
@@ -309,3 +311,4 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
 - CTK実機プローブで `sc_auth -t bio` のECIES承認・キャンセル・削除と、指紋追加後も旧鍵で復号できることを確認。指紋登録権限を信頼境界に含める仕様に変更し、ヘルパーの鍵管理をCTKに移行。
   追加署名なしのヘルパー単体で実機Touch IDの承認・キャンセル・鍵削除後の拒否を確認。既存のCTK鍵一覧は不変。
   実機Touch IDのHTTPS Vaultwarden/launchd E2EもPASS。agent再起動時のlocked維持、キャンセル時の署名拒否、承認後のGit署名・検証、無効化を確認。テスト鍵・ジョブ・コンテナの残存なし。Mac本体再起動後の署名は未確認。
+- vault書き込み：参照実装・計画・競合保証の範囲は `docs/vault-writes.md`。隔離Vaultwarden 1.37.5で実CLIの `add`/`edit`/`remove`、暗号化フィールドと履歴の保持、確認中の競合拒否、ゴミ箱移動を検証。rbw 1.15.0は編集後のログインを復号でき、削除後のノートを取得できない。SSH鍵を削除すると模擬Touch IDで再解錠しても署名は拒否。macOSでwasm 110 / native 116、HTTP+rbw、HTTPS+launchdを検証（実アカウント不使用）。

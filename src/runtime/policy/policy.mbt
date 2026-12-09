@@ -13,6 +13,7 @@ pub(all) enum Operation {
   Sign
   /// High-1 fix: reading a secret field (password/username/note/get)
   ReadSecret
+  WriteItem
   /// High-1 fix: generating a TOTP code
   Totp
 }
@@ -24,6 +25,7 @@ fn op_str(op : Operation) -> String {
     ListIdentities => "list"
     Sign => "sign"
     ReadSecret => "read"
+    WriteItem => "write"
     Totp => "totp"
   }
 }

@@ -33,6 +33,7 @@ pub(all) enum Operation {
   ListIdentities
   Sign
   ReadSecret
+  WriteItem
   Totp
 }
 

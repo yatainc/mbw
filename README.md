@@ -2,7 +2,7 @@
 
 Bitwarden headless SSH agent written in MoonBit.
 
-- **Read-only** vault access (prelogin / login / sync / decrypt) — no write APIs
+- Encrypted vault reads and three online mutations: `add`, `edit`, and `remove` (trash)
 - ssh-agent socket for **git commit signing** (Ed25519 / RSA-SHA2)
 - Opt-in Secure Enclave unlock for SSH signing across restarts (hardware verification pending)
 - Key × operation policy and in-memory audit events on signing and secret reads
@@ -14,7 +14,7 @@ darwin-specific parts (Secure Enclave helper, final dogfooding) are verified on 
 Status: pre-alpha. See [AGENTS.md](AGENTS.md) — the spec of record — and
 [docs/moonbit-plan.md](docs/moonbit-plan.md) for the full plan.
 
-**Security note:** sockets are `0600` in a private `0700` directory. mbw verifies the peer UID on the connected socket. This does not distinguish apps running under the same UID; the default policy allows those clients to sign and read secrets when the relevant vault data is unlocked.
+**Security note:** sockets are `0600` in a private `0700` directory. mbw verifies the peer UID on the connected socket. This does not distinguish apps running under the same UID; the default policy allows those clients to sign, read available secrets, and, during a full online vault session, modify items. A CLI confirmation is not a security boundary against another process running as you.
 
 ## Use
 
@@ -31,6 +31,19 @@ If you created `~/.config/mbw` manually, make it private with `chmod 700 ~/.conf
 `mbw login` authenticates to the server without unlocking. `mbw sync` uses that login without prompting or unlocking a locked agent. `mbw lock` stops signing and decryption without discarding the in-memory server login; `mbw stop-agent` discards both. `mbw status` shows both states and the most recent sync.
 
 With the macOS helper, `mbw touchid enable` registers this Mac online for offline SSH signing; after restarting, the agent still starts locked. `mbw touchid disable` locks and deletes both the saved enrollment and its Secure Enclave key. Re-enabling requires online registration again. Changing the Mac's enrolled fingerprints does not revoke an existing mbw registration. Only encrypted SSH data and the wrapped key survive a restart, not passwords or server tokens. Offline signing cannot reflect a server-side deletion or access revocation until a successful online sync.
+
+### Vault writes
+
+```sh
+mbw add 'Example' alice --folder Work --uri https://example.org --uri https://login.example.org
+mbw add 'Recovery instructions' --note
+mbw edit 'Example' alice --folder Work
+mbw remove 'Example' alice --folder Work
+```
+
+Enter the item password and multiline notes at the terminal, not on the command line. During `edit` you can keep, clear or replace each editable field; other fields are preserved. For login items, replacing a password retains its previous encrypted value in password history. You can select by UUID, name or login URI; `-i` ignores case when matching names. `remove` (`rm`) moves an item to the server's trash, never permanently deletes it. `--yes` skips the confirmation; use an item UUID in scripts. A missing folder named by `add` is created; a successful folder creation is not rolled back if the item creation fails.
+
+Writes require both a full vault unlock and a live server login. A locked agent or SSH-only Touch ID session cannot write. If a request's outcome is uncertain, sync and inspect the vault before retrying; an interrupted request may already have changed the server. Use the Web Vault to restore a trashed item.
 
 ## Build
 

@@ -49,11 +49,21 @@ fn usage() -> Unit {
   println("  login           authenticate to the server without unlocking")
   println("  unlock          unlock the vault")
   println("  lock            lock the vault")
-  println("  touchid enable   enable Touch ID unlock on this Mac (online registration)")
-  println("  touchid disable  lock and delete this Mac's Touch ID registration and key")
+  println(
+    "  touchid enable   enable Touch ID unlock on this Mac (online registration)",
+  )
+  println(
+    "  touchid disable  lock and delete this Mac's Touch ID registration and key",
+  )
   println("  status          show agent and vault status")
   println("  list            list SSH key fingerprints (alias: keys)")
 
+  println("  add <name> [user] [--folder F] [--uri U]...  add a login")
+  println("  add --note <name> [--folder F]               add a secure note")
+  println("  edit <name|URI|UUID> [user] [--folder F] [-i|--ignorecase]")
+  println(
+    "  remove (rm)     same selectors as edit; --yes skips trash confirmation",
+  )
   println("  get <name>      show item details")
   println("  password <name> print the item's password")
   println("  username <name> print the item's username")
@@ -344,6 +354,7 @@ async fn cli_main() -> Int32 {
       // P0-2 (H-1/M-12): exit 1 on error (locked, not found, denied)
       control_command("\{cmd.to_upper()} \{args[1]}")
     }
+    "add" | "edit" | "remove" | "rm" => write_command(args)
     "sync" => control_command("SYNC", ok_msg="synced")
     "stop-agent" => control_command("STOP", ok_msg="agent stopped")
     "config" => config_command(args)
