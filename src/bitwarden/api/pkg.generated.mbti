@@ -40,7 +40,7 @@ pub suberror ApiError {
 
 pub suberror HttpError {
   RequestFailed(String)
-  Status(Int32, String)
+  Status(Int32)
   BadResponse(String)
 }
 

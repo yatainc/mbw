@@ -94,6 +94,14 @@
       '';
     in
     {
+      devShells.aarch64-darwin.default = let
+        mac = import nixpkgs {
+          system = "aarch64-darwin";
+          overlays = [ moonbit-overlay.overlays.default ];
+        };
+      in mac.mkShell {
+        packages = [ mac.moonbit-bin.latest mac.openssl ];
+      };
       devShells.${system}.default = pkgs.mkShell {
         env = {
           MOON_TOOLCHAIN_ROOT = "${moonHome}";
@@ -103,8 +111,6 @@
           ripgrep
           openssl
           openssh
-          python3
-          (python3.withPackages (ps: [ ps.pycryptodome ]))
           vaultwarden
           rbw
           curl

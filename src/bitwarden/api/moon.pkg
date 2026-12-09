@@ -1,11 +1,16 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
+  "moonbitlang/core/env",
+  "moonbitlang/core/async/tls",
   "moonbitlang/core/async/http",
 }
 
 pkgtype(kind: "library")
 
 options(
-  "allow-experimental-packages": [ "moonbitlang/core/async/http" ],
+  "allow-experimental-packages": [
+    "moonbitlang/core/async/http",
+    "moonbitlang/core/async/tls",
+  ],
 )

@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
   "moonbitlang/core/env",
@@ -13,7 +14,10 @@ pkgtype(kind: "executable")
 
 options(
   "allow-experimental-packages": [
+    "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
   ],
 )
+
+supported_targets = "-all+native"

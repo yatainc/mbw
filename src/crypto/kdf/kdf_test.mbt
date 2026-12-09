@@ -1,6 +1,6 @@
 ///| Black-box tests for `@kdf`. Oracles: RFC vectors for the primitives,
 
-///| Python 3 stdlib for the composition (host/gen_kdf_fixture.py), unit
+///| OpenSSL for the composition (host/gen_kdf_fixture.mbtx), unit
 
 ///| tests for conversions.
 

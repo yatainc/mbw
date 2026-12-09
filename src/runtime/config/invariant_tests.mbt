@@ -37,7 +37,7 @@ async test "invariant §5.1: password source error doesn't leak the password" {
   assert_eq(outcome, "env var not set: MBW_INVARIANT_TEST_MISSING")
 }
 
-///| §5.4: socket permissions — verified in the agent_e2e verify loop
+///| §5.4: socket permissions — verified by host/vault_cli_e2e.mbtx
 
 ///| (the C stub now fchmods to 0600). Here we verify the config defaults
 

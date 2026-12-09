@@ -20,19 +20,22 @@ ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供�
 |---|---|
 | 読み取り専用 | 書き込み API を持たない。Vaultwarden 1.37+ の 422 問題を構造的に回避 |
 | 認証 | マスターパスワード(password grant)。API key認証は将来項目。2FA(TOTP)は将来項目 |
-| unlock | env (MBW_PASSWORD) のみ現行実装。file/stdinはconfig層に実装あるがCLI未配線(P2E)。pinentry プロトコルは実装しない |
+| unlock | パスワードは `MBW_PASSWORD`。`unlock --enroll-touchid` でHTTPS等の通常ログイン後に明示登録し、`unlock --touchid` で同じデーモン内の暗号化済みsnapshotをオフライン解錠する。file/stdinはconfig層のみ。pinentryは実装しない |
 | Touch ID | **SecKey ECIES 方式**(macOS): SE鍵ペアをKeychain(kSecAttrTokenIDSecureEnclave + biometryCurrentSet)で保持し、user_key を `SecKeyCreateEncryptedData/SecKeyCreateDecryptedData`(Apple内蔵ECIES)でwrap/unwrap。再解錠時に Touch ID 発火。自前ECDH+HKDF+AES-GCMは廃止。SSH 鍵はメモリ内で暗号化保持、署名時のみ復号・ゼロ化。Linux/headless は Touch ID なしで動作 |
 | Touch ID 軽減策 | Hardened Runtime + Library Validation、専用最小ヘルパー(TCB縮小)、per-use再導出(キャッシュゼロ)、mlock+VM_PROT_NONE+ゼロ化、HKDF per-session salt。中間鍵のプロセス内露出は Apple API の原理的制約(PCC と同等路線) |
+| Touch ID のセッション境界 | デーモンの通常lockとtimeoutは復号鍵・セッション署名鍵・アクセストークンを破棄し、登録済みの場合のみSEでラップしたuser keyと暗号化済みsync snapshotをプロセス内に残す。Touch ID解錠はネットワーク・保存トークンを使わず、再syncにはパスワードログインが必要。通常のパスワード解錠・`lock --forget-touchid`・プロセス再起動で登録状態を破棄。認証失敗やキャンセルはlockedのまま。指紋セット変更時はパスワードに戻り、必要ならhelperで明示的に鍵をresetして再登録する |
 | peer 識別 | **持たない**(macOS に SO_PEERCRED なし)。ポリシーは 鍵×操作、監査の peer は `unknown` |
 | 設定 | JSON 1 ファム(src/config)。TOML は使わない |
+| HTTPS trust | 既定はMoonBitランタイムの信頼ストア。専用CAを使う場合のみデーモン環境の `MBW_CA_FILE` でPEMを指定（ホスト名検証は維持）。照合を無効化しない |
 | クライアントバージョン | sync リクエストは新しめのバージョンを広告(Vaultwarden の SSH 鍵 gating 回避) |
+| SSH鍵のロード | agentはvault経由のみ。ローカル鍵ファイルを直接ロードする `--key` モードは持たない。OpenSSH E2Eは隔離したVaultwardenのテスト鍵で実施 |
 | 秘密の扱い | private_key は署名のみに使用。CLI/MCP の出力パスを作らない。argv・ログに出さない。復号済み鍵はメモリのみ |
 
 ## 3. 開発コマンド(この VM)
 
 ```sh
 nix develop ~/mbw -c bash        # ツールチェーン入りシェル(moonbit-overlay + tcc ラップ)
-nix develop -c moon run host/smoke.mbtx   # verify loop(.mbtx スクリプト)
+nix develop -c moon run --target native host/smoke.mbtx   # verify loop(.mbtx スクリプト)
 cd ~/mbw
 moon check                       # 構文・型(警告ゼロを保つ)
 moon test                        # 単体テスト(既定 wasm バックエンド)
@@ -42,8 +45,10 @@ moon fmt                         # 提出前
 moon add <pkg>                   # 依存追加(mooncakes)
 ```
 
-- テスト原則: **自己申告ではなく観測に assert**。verify loop(`host/*.sh` / `.mjs`)は実バイナリの
-  入出力トランスクリプトを比較する。rbw がオラクルとなる場面は bit-for-bit で比較する
+- 開発・検証スクリプトの入口は `host/*.mbtx`。Python・シェルのスクリプトファイルは持たない。
+  `.mbtx` が直接 import できないリポジトリ内コードを使う検証だけ、`host/` の内製テスト用パッケージを呼ぶ。
+- テスト原則: **自己申告ではなく観測に assert**。verify loop は実バイナリの入出力トランスクリプトを
+  比較する。rbw がオラクルとなる場面は隔離したテスト vault で bit-for-bit 比較し、鍵を表示しない。
 - quickcheck はコーデック往復などに使う(`moonbitlang/core/quickcheck`)
 - 依存の追加・バージョン変更は AGENTS.md この節に記録する
 
@@ -82,7 +87,7 @@ bit-for-bit オラクルにする。テストアカウントは API 登録(ペ�
 | P2L.1 | ローカル Vaultwarden 起動 + アカウント API 登録 | 登録→prelogin→login→sync が通る |
 | P2L.2 | login/sync 実動作 | token 取得・vault 取得 |
 | P2L.3 | SSH 鍵アイテム作成(encryptedFor 対応) | sync に type 5 が現れる |
-| P2L.4 | **bit-for-bit(mbw ≡ rbw)** | 同一アイテムの private_key 復号が一致 |
+| P2L.4 ✅ | **bit-for-bit(mbw ≡ rbw)** | 同一アイテムの private_key 復号が一致 |
 | P2L.5 | 実データ agent ローカル e2e | ssh-add -l・ssh-keygen -Y verify |
 
 ### Phase P2E — 外部(ユーザー入力が本当に必要なもののみ)
@@ -270,3 +275,31 @@ stdlib(core)は全層可。mooncrypt は crypto と ssh/keys のみ。テスト�
   検証: sign_verify 10/10 PASS(修正前: ~1/3失敗)
   このバグは8ラウンドの監査を「flaky test」として通過していた。
   Round 9のエージェントが根因調査したことで初めて発見。
+
+- 2026-12-09: **Darwinビルド・本番経路のローカルE2Eを検証**。arm64 Mac、固定MoonBit 0.10.22で
+  wasm 104 / native 105 PASS。Darwinのソケット分岐、devShellとmacOS CIを追加。Vaultwarden
+  1.37.5の隔離fixtureでHTTPS（未信頼CA・ホスト名不一致を拒否）、vault鍵のOpenSSH/Git署名と
+  ロック後の署名拒否を確認。launchdの一時ジョブでbootstrap/bootout、両ソケット0600、KeepAliveの
+  locked復帰を確認。Touch IDのCLI・デーモン配線とhelper匿名パイプを実装。模擬helperで失敗時の
+  locked維持・オフライン解錠・忘却を確認。実SEはアドホック署名で鍵生成 `-34018` のため未達。
+  Apple署名IDでの実機Touch ID、GitHub Verified、dogfoodingは未完了。手順は `docs/release-checklist.md`。
+- 2026-12-09 (差分監査): helperの生成・公開鍵往復を `wrap` 1回に統合。HTTP transport/JSON/error処理、
+  CLI応答処理、UDSパス・FDセットアップ、CI行列、vault fixtureを整理。auto-spawnが `MBW_PASSWORD` を
+  継承しないようにし、SYNCは旧スナップショットからの遅延応答で状態を上書きせず、保護鍵更新を検出したら
+  Touch ID登録を破棄してロックする。HTTP/HTTPS本番CLI経路・模擬Touch ID・launchdで再検証。
+- 2026-12-09 (セッション状態整理): `Locked / Dev / Vault` を排他的な状態にし、vault鍵・snapshot・token・
+  署名鍵を `VaultSession` に集約。通常lockとtimeoutは同じ遷移で封印鍵をゼロ化し、オフライン用の
+  暗号化キャッシュは別に保持。解錠とSYNCでSSH鍵のロードと封印を共通化。SYNCは解錠時刻を維持し、
+  同じsnapshotでのTouch ID再解錠後も以前のオンライン応答を破棄。wasm 105 / native 106、
+  HTTPS vault署名・模擬Touch ID・launchdを再検証。
+- `Dev` 状態・`mbw-agent --key`・平文鍵ディスパッチャを削除。ロック状態は `VaultSession?` の有無のみ。
+  単体テストは封印済み鍵で署名と監査を検証。旧 `host/agent_e2e` の指紋・コメント比較と停止後の拒否は
+  `host/vault_cli_e2e.py` に移動。macOSで wasm 98 / native 99、HTTP/HTTPS Vaultwarden、模擬Touch ID、
+  launchdを検証。
+- 開発・検証スクリプトの入口を `.mbtx` に統一し、Python・`.sh` スクリプトと pycryptodome を削除。
+  `host/vault_cli_e2e.mbtx --rbw` は隔離プロファイルを使い、同じテストvaultアイテムのSSH秘密鍵を
+  mbwとrbw 1.15.0でメモリ内比較（P2L.4）。macOSでHTTP+rbw、HTTPS+launchd、模擬Touch ID、
+  LinuxコンテナでNixのVaultwardenによるCI相当のHTTP+rbwを検証。
+- Vaultwarden E2Eの直接起動・readiness・正常停止を通常検証とTLS拒否検証で共通化。launchd固有の
+  KeepAlive検証は分離し、Docker・rbw・launchdの失敗時cleanupを共通化。模擬ヘルパーの強制失敗で
+  直接起動・launchdともにテスト用のコンテナ・agent・ジョブが残らないことを確認。

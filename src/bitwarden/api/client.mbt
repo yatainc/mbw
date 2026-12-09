@@ -38,8 +38,8 @@ pub const DEVICE_TYPE : Int32 = 8
 pub suberror HttpError {
   /// Transport-level failure.
   RequestFailed(String)
-  /// Non-200 response: (status, body).
-  Status(Int32, String)
+  /// Keep only the status; error bodies may contain credentials.
+  Status(Int32)
   /// Response body or shape problems.
   BadResponse(String)
 }
@@ -147,10 +147,47 @@ fn hex_byte(c : Byte) -> String {
 }
 
 ///|
-
-///|
-
-///|
+async fn request_json(
+  verb : @http.RequestMethod,
+  url : String,
+  headers : @http.Headers,
+  body? : String,
+) -> @json.Json raise HttpError {
+  guard url.split_once("://") is Some((scheme, rest)) &&
+    rest.split_once("/") is Some((authority, path)) else {
+    raise RequestFailed("invalid server URL")
+  }
+  let trust : @tls.TrustedRoot = if scheme == "https" &&
+    @env.get_env_var("MBW_CA_FILE") is Some(ca) {
+    @tls.CustomPemFile(ca)
+  } else {
+    @tls.SystemRoot
+  }
+  let conn = @http.ClientConnection(
+    "\{scheme}://\{authority}",
+    headers~,
+    trust~,
+  ) catch {
+    _ => raise RequestFailed("connection failed")
+  }
+  defer conn.close()
+  let (status, response) = try {
+    conn.request(verb, "/" + path.to_owned())
+    if body is Some(text) {
+      conn.text.write(text)
+    }
+    let response = conn.end_request()
+    (response.code, if response.code == 200 { conn.read_all() } else { b"" })
+  } catch {
+    _ => raise RequestFailed("request failed")
+  }
+  if status != 200 {
+    raise Status(status)
+  }
+  @json.parse(@utf8.decode(response)) catch {
+    _ => raise BadResponse("invalid JSON")
+  }
+}
 
 ///|
 /// POST prelogin and parse the KDF parameters.
@@ -159,23 +196,12 @@ pub async fn prelogin(
   email : String,
 ) -> PreloginRes raise HttpError {
   let body : String = "{\"email\":" + json_string(email) + "}"
-  let (header, resp) = @http.post_text(
+  let j = request_json(
+    Post,
     endpoints.identity + "/accounts/prelogin",
-    body,
-    headers={
-      "Content-Type": "application/json",
-      "Device-Type": "\{DEVICE_TYPE}",
-    },
-  ) catch {
-    e => raise HttpError::RequestFailed("prelogin: \{e}")
-  }
-  if header.code != 200 {
-    let body_text = resp.text() catch { _ => "" }
-    raise HttpError::Status(header.code, body_text)
-  }
-  let j = resp.json() catch {
-    _ => raise HttpError::BadResponse("prelogin: bad JSON")
-  }
+    { "Content-Type": "application/json", "Device-Type": "\{DEVICE_TYPE}" },
+    body~,
+  )
   parse_prelogin(j) catch {
     _ => raise HttpError::BadResponse("prelogin: parse failed")
   }
@@ -194,20 +220,12 @@ pub async fn login(
   let body = token_password_grant_body(
     email, password_hash_b64, device_id, two_factor_token, two_factor_provider,
   )
-  let (header, resp) = @http.post_text(
+  let j = request_json(
+    Post,
     endpoints.identity + "/connect/token",
-    body,
-    headers={ "Content-Type": "application/x-www-form-urlencoded" },
-  ) catch {
-    e => raise HttpError::RequestFailed("login: \{e}")
-  }
-  if header.code != 200 {
-    let body_text = resp.text() catch { _ => "" }
-    raise HttpError::Status(header.code, body_text)
-  }
-  let j = resp.json() catch {
-    _ => raise HttpError::BadResponse("token: bad JSON")
-  }
+    { "Content-Type": "application/x-www-form-urlencoded" },
+    body~,
+  )
   parse_token(j) catch {
     _ => raise HttpError::BadResponse("token: parse failed")
   }
@@ -221,19 +239,10 @@ pub async fn sync(
   endpoints : Endpoints,
   access_token : String,
 ) -> SyncData raise HttpError {
-  let (header, resp) = @http.get(endpoints.api + "/sync", headers={
+  let j = request_json(Get, endpoints.api + "/sync", {
     "Authorization": "Bearer \{access_token}",
     "Bitwarden-Client-Version": CLIENT_VERSION,
-  }) catch {
-    e => raise HttpError::RequestFailed("sync: \{e}")
-  }
-  if header.code != 200 {
-    let body_text = resp.text() catch { _ => "" }
-    raise HttpError::Status(header.code, body_text)
-  }
-  let j = resp.json() catch {
-    _ => raise HttpError::BadResponse("sync: bad JSON")
-  }
+  })
   parse_sync(j) catch {
     _ => raise HttpError::BadResponse("sync: parse failed")
   }

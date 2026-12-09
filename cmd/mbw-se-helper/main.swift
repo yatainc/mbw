@@ -1,63 +1,49 @@
-// mbw-se-helper — Secure Enclave + Touch ID helper for mbw
-//
-// Communication: base64 via command-line arguments and stdout.
-// Protocol:
-//   generate                      -> outputs base64(public_key) + "\n"
-//   wrap <b64_pubkey> <b64_plain> -> outputs base64(ciphertext) + "\n"
-//   unwrap <b64_ciphertext>       -> outputs base64(plaintext) + "\n"
-//
-// The SE private key is stored in the Keychain with kSecAccessControlBiometryCurrentSet.
-// Unwrap triggers Touch ID.
-//
-// Security:
-//   - Hardened Runtime + Library Validation required (Info.plist / codesign)
-//   - Plaintext is zeroized after use
-//   - Single-purpose binary (minimal TCB)
-//   - Ciphertext is passed via argv (it's encrypted — not sensitive)
-//   - Plaintext output goes via stdout pipe (kernel-managed)
-//
-// Build (on Mac):
-//   swiftc -O -o mbw-se-helper main.swift
-//   codesign --force --sign "Developer ID Application: ..." \
-//     --entitlements entitlements.plist --options runtime mbw-se-helper
+// Secure Enclave helper. See README.md for the private pipe protocol and signing requirements.
 
 import Foundation
 import Security
+import LocalAuthentication
+import Darwin
 
-// MARK: - Error output helper (L-9: dedup 15+ stderr writes)
-
-func err(_ msg: String) {
-    FileHandle.standardError.write((msg + "\n").data(using: .utf8)!)
+func reportError(_ msg: String) -> Int32 {
+    FileHandle.standardError.write(Data((msg + "\n").utf8))
+    return 1
 }
 
-// MARK: - Constants
+func reportError(_ operation: String, _ error: Unmanaged<CFError>?) -> Int32 {
+    if let error {
+        return reportError("\(operation): \(CFErrorGetCode(error.takeRetainedValue()))")
+    }
+    return reportError("\(operation): failed")
+}
 
 let eciesAlgorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
+#if MBW_SE_TEST
+let keyLabel = "mbw-user-key-wrap-test-\(getuid())"
+#else
 let keyLabel = "mbw-user-key-wrap"
+#endif
+let userKeySize = 64
 
-// MARK: - Zeroization
+func wipe(_ data: inout Data) {
+    data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+        if let address = buffer.baseAddress { _ = memset_s(address, buffer.count, 0, buffer.count) }
+    }
+}
 
 // MARK: - SE Key Management
 
-func secAccessControl() -> SecAccessControl? {
+func createSEKey() -> SecKey? {
     var error: Unmanaged<CFError>?
-    let ac = SecAccessControlCreateWithFlags(
+    guard let ac = SecAccessControlCreateWithFlags(
         kCFAllocatorDefault,
         kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
         [.biometryCurrentSet, .privateKeyUsage],
         &error
-    )
-    guard let ac = ac else {
-        if let err = error?.takeRetainedValue() {
-            err("access-control: \(err)")
-        }
+    ) else {
+        _ = reportError("access-control", error)
         return nil
     }
-    return ac
-}
-
-func createSEKey() -> (privateKey: SecKey, publicKeyData: Data)? {
-    guard let ac = secAccessControl() else { return nil }
 
     let attributes: [String: Any] = [
         kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -70,187 +56,112 @@ func createSEKey() -> (privateKey: SecKey, publicKeyData: Data)? {
         ],
     ]
 
-    var error: Unmanaged<CFError>?
-    guard let privateKey = SecKeyCreateRandomKey(
-        attributes as CFDictionary, &error
-    ) else {
-        if let err = error?.takeRetainedValue() {
-            err("create-key: \(err)")
-        }
-        return nil
-    }
-
-    guard let publicKey = SecKeyCopyPublicKey(privateKey) else {
-        err("copy-public: failed")
-        return nil
-    }
-
-    // Export public key as raw data (for storing/verification)
-    var exportError: Unmanaged<CFError>?
-    guard let publicKeyData = SecKeyCopyExternalRepresentation(
-        publicKey, &exportError
-    ) as Data? else {
-        if let err = exportError?.takeRetainedValue() {
-            err("export-public: \(err)")
-        }
-        return nil
-    }
-
-    return (privateKey, publicKeyData)
-}
-
-func loadSEKey() -> SecKey? {
-    let query: [String: Any] = [
-        kSecClass as String: kSecClassKey,
-        kSecAttrLabel as String: keyLabel,
-        kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-        kSecReturnRef as String: true,
-    ]
-
-    var result: AnyObject?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-    guard status == errSecSuccess, let key = result as? SecKey else {
-        if status != errSecItemNotFound {
-            err("load-key: \(SecCopyErrorMessageString(status, nil) ?? "error" as CFString)")
-        }
+    guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+        _ = reportError("create-key", error)
         return nil
     }
     return key
 }
 
-// MARK: - Operations
-
-func opGenerate() -> Int32 {
-    // Delete existing key if any (re-enrollment)
-    let deleteQuery: [String: Any] = [
+func keyQuery() -> [String: Any] {
+    [
         kSecClass as String: kSecClassKey,
         kSecAttrLabel as String: keyLabel,
+        kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
         kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+        kSecUseDataProtectionKeychain as String: true,
     ]
-    SecItemDelete(deleteQuery as CFDictionary)
-
-    guard let (_, publicKeyData) = createSEKey() else { return 1 }
-    print(base64(publicKeyData))
-    return 0
 }
 
-func opWrap(publicKeyB64: String, plaintextB64: String) -> Int32 {
-    guard let publicKeyRaw = Data(base64Encoded: publicKeyB64) else {
-        err("wrap: invalid public key b64")
-        return 1
-    }
-    guard let plaintext = Data(base64Encoded: plaintextB64) else {
-        err("wrap: invalid plaintext b64")
-        return 1
+func loadSEKey(authentication: LAContext? = nil) -> (OSStatus, SecKey?) {
+    var query = keyQuery()
+    query[kSecReturnRef as String] = true
+    if let authentication {
+        query[kSecUseAuthenticationContext as String] = authentication
     }
 
-    // Reconstruct SecKey from raw data
+    var result: AnyObject?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    guard status == errSecSuccess else { return (status, nil) }
+    guard let result, CFGetTypeID(result) == SecKeyGetTypeID() else {
+        return (errSecDecode, nil)
+    }
+    return (status, (result as! SecKey))
+}
+
+// MARK: - Operations
+
+func opReset() -> Int32 {
+    let status = SecItemDelete(keyQuery() as CFDictionary)
+    return status == errSecSuccess || status == errSecItemNotFound ? 0 : reportError("reset: \(status)")
+}
+
+func opWrap() -> Int32 {
+    var plaintext = FileHandle.standardInput.readData(ofLength: userKeySize + 1)
+    defer { wipe(&plaintext) }
+    guard plaintext.count == userKeySize else {
+        return reportError("wrap: expected 64 bytes on stdin")
+    }
+    let (status, existing) = loadSEKey()
+    if status != errSecSuccess && status != errSecItemNotFound {
+        return reportError("wrap: Keychain lookup failed (\(status))")
+    }
+    guard let key = existing ?? createSEKey() else { return 1 }
+    guard let publicKey = SecKeyCopyPublicKey(key) else { return reportError("wrap: public key unavailable") }
     var error: Unmanaged<CFError>?
-    let pubAttributes: [String: Any] = [
-        kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-        kSecAttrKeySizeInBits as String: 256,
-    ]
-    guard let publicKey = SecKeyCreateWithData(
-        publicKeyRaw as CFData, pubAttributes as CFDictionary, &error
-    ) else {
-        if let err = error?.takeRetainedValue() {
-            err("wrap: invalid public key \(err)")
-        }
-        return 1
-    }
-
-    // Encrypt with ECIES
     guard let sealed = SecKeyCreateEncryptedData(
         publicKey,
         eciesAlgorithm,
         plaintext as CFData,
         &error
     ) as Data? else {
-        if let err = error?.takeRetainedValue() {
-            err("wrap: encrypt failed \(err)")
-        }
-        return 1
+        return reportError("wrap", error)
     }
 
-    print(base64(sealed))
+    print(sealed.base64EncodedString())
     return 0
 }
 
 func opUnwrap(ciphertextB64: String) -> Int32 {
     guard let ciphertext = Data(base64Encoded: ciphertextB64) else {
-        err("unwrap: invalid ciphertext b64")
-        return 1
+        return reportError("unwrap: invalid ciphertext")
     }
 
-    guard let privateKey = loadSEKey() else {
-        err("unwrap: SE key not found. Run 'generate' first.")
-        return 1
+    let authentication = LAContext()
+    authentication.localizedReason = "Unlock the mbw vault"
+    authentication.localizedFallbackTitle = ""
+    defer { authentication.invalidate() }
+    let (status, key) = loadSEKey(authentication: authentication)
+    guard let privateKey = key else {
+        return reportError("unwrap: SE key unavailable (\(status))")
     }
 
     // Decrypt with ECIES (triggers Touch ID)
     var error: Unmanaged<CFError>?
-    guard let plaintext = SecKeyCreateDecryptedData(
+    guard var plaintext = SecKeyCreateDecryptedData(
         privateKey,
         eciesAlgorithm,
         ciphertext as CFData,
         &error
     ) as Data? else {
-        if let err = error?.takeRetainedValue() {
-            err("unwrap: decrypt failed \(err)")
-        }
-        return 1
+        return reportError("unwrap", error)
     }
 
-    // Zero plaintext after printing
-    defer {
-        let count = plaintext.count
-        _ = plaintext.withUnsafeMutableBytes { ptr in
-            memset(ptr.baseAddress, 0, count)
-            return 0
-        }
+    defer { wipe(&plaintext) }
+    guard plaintext.count == userKeySize else {
+        return reportError("unwrap: bad user key length")
     }
-
-    print(base64(plaintext))
+    FileHandle.standardOutput.write(plaintext)
     return 0
-}
-
-// MARK: - Utilities
-
-func base64(_ data: Data) -> String {
-    return data.base64EncodedString()
 }
 
 // MARK: - Main
 
 let args = CommandLine.arguments
-guard args.count >= 2 else {
-    err("usage: mbw-se-helper <generate|wrap|unwrap> [args]\n  generate                      — create SE key pair, print public key\n  wrap <b64_pubkey> <b64_plain> — encrypt, print b64(ciphertext)\n  unwrap <b64_ciphertext>       — decrypt, print b64(plaintext) [Touch ID]")
-    exit(1)
-}
-
-let command = args[1]
-var exitCode: Int32
-
-switch command {
-case "generate":
-    exitCode = opGenerate()
-case "wrap":
-    guard args.count >= 4 else {
-        err("wrap: need <b64_pubkey> <b64_plain>")
-        exitCode = 1
-        break
-    }
-    exitCode = opWrap(publicKeyB64: args[2], plaintextB64: args[3])
-case "unwrap":
-    guard args.count >= 3 else {
-        err("unwrap: need <b64_ciphertext>")
-        exitCode = 1
-        break
-    }
-    exitCode = opUnwrap(ciphertextB64: args[2])
+switch Array(args.dropFirst()) {
+case ["reset"]: exit(opReset())
+case ["wrap"]: exit(opWrap())
+case _ where args.count == 3 && args[1] == "unwrap": exit(opUnwrap(ciphertextB64: args[2]))
 default:
-    err("unknown command: \(command)")
-    exitCode = 1
+    exit(reportError("usage: mbw-se-helper wrap | unwrap <ciphertext> | reset"))
 }
-
-exit(exitCode)

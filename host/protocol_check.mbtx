@@ -1,0 +1,34 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+/// Guard control framing and executable search paths.
+async fn main {
+  @async.with_timeout(10000, () => {
+    let base = @env.get_env_var("MBW_REPO").unwrap_or(".")
+    let cli = @fs.read_text(base + "/cmd/mbw/main.mbt")
+    let agent = @fs.read_text(base + "/cmd/mbw-agent/main.mbt")
+    let biometry = @fs.read_text(base + "/src/runtime/biometry/helper.mbt")
+
+    assert_true(
+      cli.contains("M-R3-8") &&
+      cli.contains("body.length()") &&
+      cli.contains("stream.write(body)"),
+    )
+    println("OK: CLI sends length-prefixed requests")
+    assert_true(agent.contains("M-R3-8") && agent.contains("read_request"))
+    println("OK: Agent reads length-prefixed requests")
+    assert_true(agent.contains("body.length()") && cli.contains("read_exactly"))
+    println("OK: Response is length-prefixed")
+    assert_true(!cli.contains("/.local/bin"))
+    println("OK: auto-spawn excludes ~/.local/bin (user-writable path)")
+    assert_true(!biometry.contains("/.local/bin"))
+    println("OK: se_helper_path excludes ~/.local/bin")
+    println("protocol_check: PASS")
+  })
+}

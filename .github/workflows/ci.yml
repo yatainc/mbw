@@ -7,121 +7,40 @@ on:
     branches: [main]
 
 jobs:
-  # Linux: full test suite (build, unit tests, e2e)
-  test-linux:
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: cachix/install-nix-action@v27
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
 
-      - name: Build
+      - name: Build and test
         run: |
-          nix develop -c moon build cmd/mbw --target native
-          nix develop -c moon build cmd/mbw-agent --target native
+          nix develop -c moon update
+          nix develop -c moon check --target native --no-mbti --deny-warn
+          nix develop -c moon build cmd/mbw cmd/mbw-agent --target native
+          nix develop -c moon test --target native --deny-warn
 
-      - name: Unit tests
+      - name: Protocol and OpenSSH transcripts
         run: |
-          nix develop -c moon test
-          nix develop -c moon test --target native
+          nix develop -c moon run --target native host/protocol_check.mbtx
+          nix develop -c moon run --target native host/sign_verify.mbtx
 
-      - name: Protocol check
-        run: nix develop -c moon run host/protocol_check/main.mbt --target native
-
-      - name: Sign verify
-        run: nix develop -c moon run host/sign_verify/main.mbt --target native
-
-      - name: Agent e2e
-        run: nix develop -c moon run host/agent_e2e/main.mbt --target native
-
-      - name: Vault e2e (self-contained)
-        run: nix develop -c moon run host/vault_e2e/main.mbt --target native
-
-  # macOS: build + plist validation + Swift compile
-  # (SE/Touch ID NOT testable on CI VMs — no Secure Enclave hardware)
-  test-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Swift helper build
+      - name: Wasm tests and Vaultwarden transcript
+        if: runner.os == 'Linux'
         run: |
-          swiftc -O -o /tmp/mbw-se-helper cmd/mbw-se-helper/main.swift
-          # Verify binary exists and is executable
-          test -x /tmp/mbw-se-helper
+          nix develop -c moon test --deny-warn
+          nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --simulate-touchid --rbw
 
-      - name: Plist structural validation
-        run: python3 host/validate_plist.py
-
-      - name: launchd plist syntax check (launchctl)
+      # Hosted macOS runners cannot test hardware Touch ID.
+      - name: Swift helper and LaunchAgent template
+        if: runner.os == 'macOS'
         run: |
-          # Verify launchctl can parse the plist (load will fail
-          # because the binary doesn't exist, but syntax is checked)
-          cp cmd/mbw-se-helper/assets/com.mbw.agent.plist \
-             ~/Library/LaunchAgents/com.mbw.agent.plist
-          # Just check it's a valid plist for launchctl
-          plutil -lint ~/Library/LaunchAgents/com.mbw.agent.plist
-          # Clean up
-          rm ~/Library/LaunchAgents/com.mbw.agent.plist
-
-  # Self-hosted macOS runner: full Touch ID + SE + launchd integration
-  # Requires: real Mac, Touch ID enabled, user logged in
-  # Setup: GitHub → Settings → Actions → Runners → New self-hosted runner
-  test-macos-real:
-    if: false  # Enable when you have a self-hosted runner
-    runs-on: [self-hosted, macOS]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Swift helper build + SE test
-        run: |
-          swiftc -O -o /tmp/mbw-se-helper cmd/mbw-se-helper/main.swift
-
-          # 1. Generate SE key pair (no Touch ID needed)
-          PUB_KEY=$(/tmp/mbw-se-helper generate)
-          echo "SE public key length: ${#PUB_KEY}"
-          [ ${#PUB_KEY} -gt 40 ] || { echo "FAIL: bad public key"; exit 1; }
-
-          # 2. Wrap (no Touch ID — public key operation)
-          TEST_DATA=$(echo -n "ci-test-data" | base64)
-          SEALED=$(/tmp/mbw-se-helper wrap "$PUB_KEY" "$TEST_DATA")
-          [ ${#SEALED} -gt 40 ] || { echo "FAIL: wrap failed"; exit 1; }
-
-          # 3. Unwrap (TRIGGERS TOUCH ID — user must be at the Mac)
-          UNSEALED=$(echo "$SEALED" | /tmp/mbw-se-helper unwrap)
-          [ "$TEST_DATA" = "$UNSEALED" ] && echo "SE roundtrip PASS" || {
-            echo "FAIL: unwrap mismatch"
-            exit 1
-          }
-
-      - name: launchd integration test
-        run: |
-          # Build the agent for darwin
-          # (requires MoonBit on the runner)
-          moon build cmd/mbw-agent --target native || true
-          cp _build/native/debug/build/cmd/mbw-agent/mbw-agent.exe \
-             /usr/local/bin/mbw-agent 2>/dev/null || true
-
-          # Install and start via launchd
-          cp cmd/mbw-se-helper/assets/com.mbw.agent.plist \
-             ~/Library/LaunchAgents/
-          launchctl load ~/Library/LaunchAgents/com.mbw.agent.plist
-
-          # Verify it's running
-          sleep 3
-          launchctl list | grep com.mbw.agent || {
-            echo "FAIL: agent not loaded"
-            exit 1
-          }
-
-          # Verify socket exists
-          [ -S ~/.config/mbw/agent.sock ] && echo "socket OK" || {
-            echo "FAIL: agent socket not created"
-            exit 1
-          }
-
-          # Cleanup
-          launchctl unload ~/Library/LaunchAgents/com.mbw.agent.plist
-          rm ~/Library/LaunchAgents/com.mbw.agent.plist
+          swiftc -warnings-as-errors -O -o /tmp/mbw-se-helper cmd/mbw-se-helper/main.swift
+          codesign --force --sign - --options runtime \
+            --entitlements cmd/mbw-se-helper/entitlements.plist /tmp/mbw-se-helper
+          codesign --verify --strict /tmp/mbw-se-helper
+          nix develop -c moon run --target native host/validate_plist.mbtx

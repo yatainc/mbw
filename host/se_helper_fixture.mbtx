@@ -1,0 +1,45 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/env",
+  "moonbitstack/mooncrypt@0.5.2/aead/gcm",
+  "moonbitstack/mooncrypt@0.5.2/cipher/aes",
+  "moonbitstack/moonseed@0.2.1",
+  "moonbitstack/moonseed@0.2.1/system",
+}
+----
+
+///|
+/// Test-only fake Secure Enclave, built into a disposable E2E directory.
+async fn main {
+  // Public fixture key. This executable must never be used with a real vault.
+  let box = @gcm.Gcm::new(@aes.Cipher::new(Bytes::make(32, b'\x2a')))
+  match @env.args()[:] {
+    [_, "wrap"] => {
+      let data = @stdio.stdin.read_exactly(64) catch { _ => @env.exit(1) }
+      let extra = @stdio.stdin.read_exactly(1) catch {
+        UnexpectedEof => b""
+        _ => @env.exit(1)
+      }
+      if !extra.is_empty() {
+        @env.exit(1)
+      }
+      let nonce = @moonseed.bytes(12, @system.source)
+      println(@base64.encode(nonce + box.seal(nonce~, plain=data)))
+    }
+    [exe, "unwrap", blob] => {
+      if @fs.exists(exe + ".cancel") {
+        @env.exit(1)
+      }
+      let data = @base64.decode(blob)
+      if data.length() != 92 {
+        @env.exit(1)
+      }
+      @stdio.stdout.write(box.open(nonce=data[:12], cipher=data[12:]))
+    }
+    _ => @env.exit(1)
+  }
+}

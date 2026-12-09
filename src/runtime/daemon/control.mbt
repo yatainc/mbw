@@ -32,96 +32,6 @@
 
 ///|   PING                → "pong" (liveness check)
 
-///| The shared runtime state for the mbw-agent daemon.
-
-///| Holds the vault state (DaemonState), the sync cache, the agent
-
-///|
-/// key store (rebuilt on unlock), and the config.
-pub(all) struct AgentRuntime {
-  /// Vault lock state + key hierarchy + SSH keys.
-  mut daemon : DaemonState
-  /// Cached sync response (for PASSWORD/GET/NOTE). None when locked.
-  mut sync : @api.SyncData?
-  /// Access token for re-sync. None when locked/logged out.
-  mut token : String?
-  /// Sealed SSH keys — AES-256-GCM encrypted in memory (Phase D).
-  /// Plaintext exists only during signature (μs window).
-  mut encrypted_keys : Array[SealedSshKey]
-  /// Per-unlock session key for sealing/unsealing. None when locked.
-  mut session : SessionKeys?
-  /// Dev-mode key store (plaintext, --key files only). Empty in vault mode.
-  mut store : @agent.AgentKeyStore
-  /// Server config (base_url, email, socket paths, lock_timeout).
-  config : @config.Config
-  /// Set to false by STOP to exit the main loop.
-  mut running : Bool
-  /// H-6 fix: true while an UNLOCK sequence is in flight.
-  /// LOCK during UNLOCK returns an error instead of silently being
-  /// overridden by the UNLOCK completing afterwards.
-  mut unlocking : Bool
-  /// M-8 fix: explicit dev mode (--key files, no vault).
-  /// LIST/STATUS/SSH dispatch check this instead of guessing from
-  /// encrypted_keys.length() (which is 0 for a vault with 0 SSH keys).
-  mut dev_mode : Bool
-}
-
-///|
-pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
-  {
-    daemon: DaemonState::new(config.lock_timeout),
-    sync: None,
-    token: None,
-    encrypted_keys: [],
-    session: None,
-    store: @agent.AgentKeyStore::new(),
-    config,
-    running: true,
-    unlocking: false,
-    dev_mode: false,
-  }
-}
-
-///| Lock: wipe session key + clear all secret state (H-3 fix).
-
-///| This is the single place that clears secrets on lock — both the
-
-///|
-/// LOCK command and the timeout checker call this.
-pub fn AgentRuntime::lock(self : AgentRuntime) -> Unit {
-  self.clear_secret_state()
-  self.daemon.lock() // records the audit event
-}
-
-///| Clear the secret state (session, encrypted keys, sync, token).
-
-///|
-/// Called by lock() and check_timeout().
-fn AgentRuntime::clear_secret_state(self : AgentRuntime) -> Unit {
-  match self.session {
-    Some(s) => s.wipe()
-    None => ()
-  }
-  self.session = None
-  self.encrypted_keys = []
-  self.sync = None
-  self.token = None
-}
-
-///| Check timeout and clear secrets if locked (H-3 fix).
-
-///| Wraps DaemonState::check_timeout so the caller doesn't need to
-
-///|
-/// manually watch for the locked transition.
-pub fn AgentRuntime::check_timeout(self : AgentRuntime) -> Unit {
-  if self.daemon.check_timeout() {
-    // DaemonState::check_timeout returned true = transitioned to locked
-    // (daemon.lock() already ran and recorded the audit event)
-    self.clear_secret_state()
-  }
-}
-
 ///| Handle a single control command (async — UNLOCK/SYNC do API calls).
 
 ///| Returns the response string (may be multi-line; caller writes it
@@ -149,37 +59,20 @@ pub async fn handle_agent_control(
   match cmd {
     "PING" => "pong"
     "STATUS" => control_status(rt)
-    "LOCK" =>
+    "LOCK" | "LOCK_FORGET_TOUCHID" =>
       if rt.unlocking {
         "ERROR lock: unlock in progress"
       } else {
+        if cmd == "LOCK_FORGET_TOUCHID" {
+          rt.touchid_cache = None
+        }
         AgentRuntime::lock(rt)
         "ok"
       }
-    "LIST" =>
-      if rt.daemon.locked {
-        "ERROR locked"
-      } else if rt.dev_mode {
-        // M-8: dev mode — keys from the plaintext store
-        if rt.store.entries.length() == 0 {
-          "no keys"
-        } else {
-          let lines : Array[String] = []
-          for entry in rt.store.entries {
-            lines.push("\{entry.key.public().fingerprint()} \{entry.comment}")
-          }
-          lines.join("\n") + "\n"
-        }
-      } else if rt.encrypted_keys.length() == 0 {
-        "no keys"
-      } else {
-        let lines : Array[String] = []
-        for sk in rt.encrypted_keys {
-          lines.push("\{sk.public.fingerprint()} \{sk.comment}")
-        }
-        lines.join("\n") + "\n"
-      }
-    "UNLOCK" => control_unlock(rt, rest)
+    "LIST" => control_list(rt)
+    "UNLOCK" => control_unlock(rt, rest, enroll=false)
+    "UNLOCK_ENROLL_TOUCHID" => control_unlock(rt, rest, enroll=true)
+    "UNLOCK_TOUCHID" => control_unlock_touchid(rt)
     "PASSWORD" => control_get_field(rt, rest, "password")
     "USERNAME" => control_get_field(rt, rest, "username")
     "NOTE" => control_get_field(rt, rest, "note")
@@ -197,23 +90,33 @@ pub async fn handle_agent_control(
 ///|
 /// STATUS response.
 fn control_status(rt : AgentRuntime) -> String {
-  if rt.daemon.locked {
-    "locked"
-  } else if rt.dev_mode {
-    // L-R3-14: don't compute items in dev mode
-    "unlocked \{rt.store.entries.length()} dev keys"
+  match rt.active {
+    None => "locked"
+    Some(session) =>
+      "unlocked \{session.ssh_keys.length()} keys \{session.snapshot.cipher_entries.length()} items"
+  }
+}
+
+///|
+fn control_list(rt : AgentRuntime) -> String {
+  guard rt.active is Some(session) else { return "ERROR locked" }
+  let lines = session.ssh_keys.map(key => {
+    "\{key.public.fingerprint()} \{key.comment}"
+  })
+  if lines.is_empty() {
+    "no keys"
   } else {
-    let items = match rt.sync {
-      Some(s) => s.cipher_entries.length()
-      None => 0
-    }
-    "unlocked \{rt.encrypted_keys.length()} keys \{items} items"
+    lines.join("\n") + "\n"
   }
 }
 
 ///|
 /// UNLOCK: derive keys from password, login, sync, load SSH keys.
-async fn control_unlock(rt : AgentRuntime, password : String) -> String {
+async fn control_unlock(
+  rt : AgentRuntime,
+  password : String,
+  enroll~ : Bool,
+) -> String {
   if rt.unlocking {
     return "ERROR unlock: already in progress"
   }
@@ -261,7 +164,7 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
     None,
     None,
   ) catch {
-    @api.HttpError::Status(code, _) =>
+    @api.HttpError::Status(code) =>
       return "ERROR unlock: login failed (HTTP \{code})"
     _ => return "ERROR unlock: login failed"
   }
@@ -286,62 +189,139 @@ async fn control_unlock(rt : AgentRuntime, password : String) -> String {
     Malformed(msg) => return "ERROR unlock: vault malformed: \{msg}"
   }
 
-  // load SSH keys
-  let result = load_ssh_keys(sync, vault_keys)
-  // M-2: wipe old session before creating new one
-  match rt.session {
-    Some(s) => s.wipe()
-    None => ()
+  let touchid_cache = if enroll {
+    let user_key = vault_keys.user_key
+    guard @biometry.se_wrap(user_key.enc_key + user_key.mac_key)
+      is Some(wrapped_user_key) else {
+      return "ERROR enroll: Secure Enclave wrap failed"
+    }
+    Some({ wrapped_user_key, snapshot: sync, })
+  } else {
+    None
   }
-  // generate session key + seal SSH keys (Phase D: in-memory encryption)
-  let session = SessionKeys::generate() catch {
+  install_vault(rt, sync, vault_keys, Some(token.access_token), touchid_cache)
+}
+
+///|
+async fn control_unlock_touchid(rt : AgentRuntime) -> String {
+  if rt.unlocking {
+    return "ERROR unlock: already in progress"
+  }
+  if rt.active is Some(_) {
+    return "ERROR Touch ID: vault already unlocked"
+  }
+  guard rt.touchid_cache is Some(cache) else {
+    return "ERROR Touch ID: not enrolled; use password unlock"
+  }
+  rt.unlocking = true
+  defer {
+    rt.unlocking = false
+  }
+  guard @biometry.se_unwrap(cache.wrapped_user_key) is Some(raw_key) else {
+    return "ERROR Touch ID: authentication failed; use password unlock"
+  }
+  let profile = cache.snapshot.profile
+  let vault_keys = @vault.unlock_with_user_key(
+    @vault.keyset_from_bytes(raw_key),
+    profile.private_key,
+    profile.organizations,
+  ) catch {
+    _ => return "ERROR Touch ID: vault unlock failed; use password unlock"
+  }
+  install_vault(rt, cache.snapshot, vault_keys, None, Some(cache))
+}
+
+///|
+fn install_vault(
+  rt : AgentRuntime,
+  sync : @api.SyncData,
+  vault_keys : @vault.VaultKeys,
+  token : String?,
+  touchid_cache : TouchIdCache?,
+) -> String {
+  if !rt.running {
+    return "ERROR unlock: agent stopping"
+  }
+  let sealing_key = SessionKeys::generate() catch {
     _ => return "ERROR unlock: session key generation failed"
   }
-  let enc_keys = seal_all(session, result.keys) catch {
-    _ => return "ERROR unlock: key sealing failed"
+  let (ssh_keys, warnings) = prepare_ssh_keys(sync, vault_keys, sealing_key) catch {
+    _ => {
+      sealing_key.wipe()
+      return "ERROR unlock: key sealing failed"
+    }
   }
-  // update runtime state
-  rt.daemon.unlock(vault_keys)
-  rt.sync = Some(sync)
-  rt.token = Some(token.access_token)
-  rt.encrypted_keys = enc_keys
-  rt.session = Some(session)
-
-  format_warnings(result.failed)
+  rt.replace_active(
+    Some({
+      snapshot: sync,
+      vault_keys,
+      token,
+      sealing_key,
+      ssh_keys,
+      unlocked_at: @env.now().reinterpret_as_int64(),
+    }),
+  )
+  rt.touchid_cache = touchid_cache
+  let _ = rt.audit.record("-", "unlock", "system", "ok")
+  warnings
 }
 
 ///|
 /// SYNC: re-fetch vault data using the stored token.
 async fn control_sync(rt : AgentRuntime) -> String {
-  if rt.daemon.locked {
-    return "ERROR locked"
+  guard rt.active is Some(session) else { return "ERROR locked" }
+  guard session.token is Some(token) else {
+    return "ERROR sync: password unlock required"
   }
-  let token = match rt.token {
-    Some(t) => t
-    None => return "ERROR sync: no token"
-  }
-  let endpoints = endpoints_of(rt.config)
-  let sync = @api.sync(endpoints, token) catch {
+  let previous = session.snapshot
+  let sealing_key = session.sealing_key
+  let sync = @api.sync(endpoints_of(rt.config), token) catch {
     _ => return "ERROR sync: failed"
   }
+  apply_sync(rt, previous, sealing_key, sync)
+}
 
-  // re-load SSH keys with existing vault keys
-  let vault_keys = match rt.daemon.vault_keys {
-    Some(vk) => vk
-    None => return "ERROR sync: no vault keys"
+///|
+fn apply_sync(
+  rt : AgentRuntime,
+  previous : @api.SyncData,
+  sealing_key : SessionKeys,
+  sync : @api.SyncData,
+) -> String {
+  // An offline re-unlock can reuse the snapshot, but always gets a fresh sealing key.
+  guard rt.running &&
+    rt.active is Some(current) &&
+    physical_equal(previous, current.snapshot) &&
+    physical_equal(sealing_key, current.sealing_key) else {
+    return "ERROR sync: session changed"
   }
-  let result = load_ssh_keys(sync, vault_keys)
-  // re-seal SSH keys with the existing session key (M-R3-1: use seal_all)
-  let session = match rt.session {
-    Some(s) => s
-    None => return "ERROR sync: no session"
+  if previous.profile.key != sync.profile.key {
+    rt.touchid_cache = None
+    rt.lock()
+    return "ERROR sync: protected key changed; password unlock required"
   }
-  let enc_keys = seal_all(session, result.keys) catch {
+  let profile = sync.profile
+  let refreshed_keys = @vault.unlock_with_user_key(
+    current.vault_keys.user_key,
+    profile.private_key,
+    profile.organizations,
+  ) catch {
+    _ => return "ERROR sync: invalid vault keys"
+  }
+  let (ssh_keys, warnings) = prepare_ssh_keys(sync, refreshed_keys, sealing_key) catch {
     _ => return "ERROR sync: key sealing failed"
   }
-  rt.sync = Some(sync)
-  rt.encrypted_keys = enc_keys
-  "ok"
+  // SYNC preserves the seal key and original unlock deadline.
+  rt.active = Some({
+    ..current,
+    snapshot: sync,
+    vault_keys: refreshed_keys,
+    ssh_keys,
+  })
+  if rt.touchid_cache is Some(cache) {
+    rt.touchid_cache = Some({ ..cache, snapshot: sync, })
+  }
+  warnings
 }
 
 ///|
@@ -475,19 +455,18 @@ fn endpoints_of(cfg : @config.Config) -> @api.Endpoints {
 }
 
 ///|
-/// Seal SSH keys with a session key (H-5 fix: shared between unlock/sync).
-fn seal_all(
-  session : SessionKeys,
-  keys : Array[VaultKey],
-) -> Array[SealedSshKey] raise SealError {
-  let out : Array[SealedSshKey] = []
-  for key in keys {
-    let sk = seal_key(session, key.priv_, key.comment) catch {
-      _ => raise KeyError("key sealing failed")
-    }
-    out.push(sk)
+/// Load and seal SSH keys before publishing any state (shared by unlock and SYNC).
+fn prepare_ssh_keys(
+  sync : @api.SyncData,
+  vault_keys : @vault.VaultKeys,
+  sealing_key : SessionKeys,
+) -> (Array[SealedSshKey], String) raise SealError {
+  let result = load_ssh_keys(sync, vault_keys)
+  let ssh_keys = []
+  for key in result.keys {
+    ssh_keys.push(seal_key(sealing_key, key.priv_, key.comment))
   }
-  out
+  (ssh_keys, format_warnings(result.failed))
 }
 
 ///|
@@ -505,39 +484,26 @@ fn format_warnings(failed : Array[(String, String)]) -> String {
   }
 }
 
-///| Handle an SSH agent protocol request using sealed keys (M-10 fix:
-
-///| moved from cmd layer to daemon — enforces the "unseal → sign →
-
 ///|
-/// discard" invariant and wires policy/audit into the sign path H-8).
+/// Dispatch using the active session as observed for this request.
 pub fn handle_agent_request(
   rt : AgentRuntime,
   body : Bytes,
 ) -> @msg.AgentResponse {
-  // L-R3-6: early return instead of Option + match unwrapping
+  guard rt.active is Some(session) else { return @msg.Failure }
   let req : @msg.AgentRequest = @msg.parse_request(body) catch {
     _ => return @msg.Failure
   }
   match req {
     RequestIdentities => {
-      // audit: list operation
-      let _ = rt.daemon.audit.record("-", "list", "auto", "ok")
-      @msg.IdentitiesAnswer(encrypted_identities(rt))
+      let _ = rt.audit.record("-", "list", "auto", "ok")
+      @msg.IdentitiesAnswer(
+        session.ssh_keys.map(key => (key.blob, key.comment)),
+      )
     }
     SignRequest(key_blob, data, flags) =>
-      sign_with_policy_and_seal(rt, key_blob, data, flags)
+      sign_with_policy_and_seal(rt, session, key_blob, data, flags)
   }
-}
-
-///|
-/// Identities from sealed keys (public key + comment — not sensitive).
-fn encrypted_identities(rt : AgentRuntime) -> Array[(Bytes, String)] {
-  let out : Array[(Bytes, String)] = []
-  for sk in rt.encrypted_keys {
-    out.push((sk.blob, sk.comment))
-  }
-  out
 }
 
 ///| Sign with policy check + audit record + sealed key unseal.
@@ -546,60 +512,38 @@ fn encrypted_identities(rt : AgentRuntime) -> Array[(Bytes, String)] {
 /// The unsealed plaintext key exists only in this function's scope.
 fn sign_with_policy_and_seal(
   rt : AgentRuntime,
+  session : VaultSession,
   key_blob : Bytes,
   data : Bytes,
   flags : UInt32,
 ) -> @msg.AgentResponse {
-  let session = match rt.session {
-    Some(s) => s
-    None => return @msg.Failure
-  }
-  for sk in rt.encrypted_keys {
+  for sk in session.ssh_keys {
     if sk.blob == key_blob {
       let fp = sk.public.fingerprint()
       // H-8: policy check before unsealing
-      match rt.daemon.policy.check(fp, @policy.Sign) {
-        AutoApprove => {
-          // unseal (plaintext exists only here)
-          let key = unseal_key(session, sk) catch {
-            _ => {
-              let _ = rt.daemon.audit.record(
-                fp, "sign", "auto", "unseal-failed",
-              )
-              return @msg.Failure
-            }
-          }
-          // sign
-          let sig : Bytes = match key {
-            @keys.Ed25519(seed, _a) =>
-              @keys.sign_ed25519(seed, data) catch {
-                _ => {
-                  let _ = rt.daemon.audit.record(
-                    fp, "sign", "auto", "sign-failed",
-                  )
-                  return @msg.Failure
-                }
-              }
-            @keys.Rsa(n, e, d, _p, _q) =>
-              @keys.sign_rsa(n, e, d, data, flags) catch {
-                _ => {
-                  let _ = rt.daemon.audit.record(
-                    fp, "sign", "auto", "sign-failed",
-                  )
-                  return @msg.Failure
-                }
-              }
-          }
-          // H-8: audit the successful sign
-          let _ = rt.daemon.audit.record(fp, "sign", "auto", "ok")
-          return @msg.SignResponse(sig)
-        }
-        RequireApproval(_) => {
-          // H-8: audit the denied sign
-          let _ = rt.daemon.audit.record(fp, "sign", "pending", "denied")
+      if rt.policy.check(fp, @policy.Sign) is RequireApproval(_) {
+        let _ = rt.audit.record(fp, "sign", "pending", "denied")
+        return @msg.Failure
+      }
+      let key = unseal_key(session.sealing_key, sk) catch {
+        _ => {
+          let _ = rt.audit.record(fp, "sign", "auto", "unseal-failed")
           return @msg.Failure
         }
       }
+      let sig = try {
+        match key {
+          @keys.Ed25519(seed, _) => @keys.sign_ed25519(seed, data)
+          @keys.Rsa(n, e, d, _, _) => @keys.sign_rsa(n, e, d, data, flags)
+        }
+      } catch {
+        _ => {
+          let _ = rt.audit.record(fp, "sign", "auto", "sign-failed")
+          return @msg.Failure
+        }
+      }
+      let _ = rt.audit.record(fp, "sign", "auto", "ok")
+      return @msg.SignResponse(sig)
     }
   }
   @msg.Failure
@@ -674,13 +618,9 @@ fn find_cipher(
 fn unlocked_context(
   rt : AgentRuntime,
 ) -> Result[(@api.SyncData, @vault.VaultKeys), String] {
-  if rt.daemon.locked {
-    return Err("ERROR locked")
-  }
-  match (rt.sync, rt.daemon.vault_keys) {
-    (Some(s), Some(vk)) => Ok((s, vk))
-    (None, _) => Err("ERROR no sync data")
-    _ => Err("ERROR no vault keys")
+  match rt.active {
+    None => Err("ERROR locked")
+    Some(session) => Ok((session.snapshot, session.vault_keys))
   }
 }
 
@@ -699,7 +639,7 @@ fn check_secret_access(
   // AFTER the operation result is known (prevents false "ok" records
   // for failed reads).
   let fp = "item:\{item_name}"
-  match rt.daemon.policy.check(fp, op) {
+  match rt.policy.check(fp, op) {
     AutoApprove => true
     RequireApproval(_) => {
       // Policy denied — record this (denied IS the final result)
@@ -708,7 +648,7 @@ fn check_secret_access(
         Totp => "totp"
         _ => "unknown"
       }
-      let _ = rt.daemon.audit.record(item_name, op_string, "pending", "denied")
+      let _ = rt.audit.record(item_name, op_string, "pending", "denied")
       false
     }
   }
@@ -729,5 +669,5 @@ fn audit_secret_result(
     Totp => "totp"
     _ => "unknown"
   }
-  let _ = rt.daemon.audit.record(item_name, op_string, "auto", result)
+  let _ = rt.audit.record(item_name, op_string, "auto", result)
 }

@@ -150,7 +150,20 @@ pub fn unlock(
   protected_private_key : String,
   orgs : Array[(String, String)],
 ) -> VaultKeys raise VaultError {
-  let user_key = unwrap_user_key(stretched, protected_key)
+  unlock_with_user_key(
+    unwrap_user_key(stretched, protected_key),
+    protected_private_key,
+    orgs,
+  )
+}
+
+///|
+/// Recover the vault hierarchy from an authenticated user key (e.g. Secure Enclave).
+pub fn unlock_with_user_key(
+  user_key : KeySet,
+  protected_private_key : String,
+  orgs : Array[(String, String)],
+) -> VaultKeys raise VaultError {
   let private_key = unwrap_private_key(user_key, protected_private_key)
   let org_keys : Map[String, KeySet] = Map([])
   for (org_id, protected_org_key) in orgs {

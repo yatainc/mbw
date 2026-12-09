@@ -122,7 +122,7 @@ P1 はこの VM だけで実装・検証できる範囲を最大化する。**
 | T | 内容 | オラクル/テスト(外部不要) |
 |---|---|---|
 | P1.1 ✅ | KDF(master/auth/enc/mac) | RFC ベクタ・Python 合成・変換単体(実施済) |
-| P1.2 | **EncString 復号・暗号化**(type 0,1,2,4,6)・`iv\|ct\|mac` パース | **openssl CLI + Python HMAC の独立フィクスチャ生成器**(host/gen_encstring_fixture.py)+ 往復 |
+| P1.2 | **EncString 復号・暗号化**(type 0,1,2,4,6)・`iv\|ct\|mac` パース | **openssl CLI の独立フィクスチャ生成器**(`host/gen_encstring_fixture.mbtx`)+ 往復 |
 | P1.3 | 鍵階層(protectedSymmetricKey 復号・org 鍵 RSA-OAEP・item key type 6 ラップ解除) | 自己生成フィクスチャ(暗号側も実装し往復で検証)+ 構造単体 |
 | P1.4 | SSH wire エンコーダ(WireBuf・u32/string/mpint/bool)+ 鍵 blob・署名 blob・公開鍵テキスト形式・fingerprint(SHA256:) | 手作りフレーム + **ssh-keygen 生成物との比較(ローカル)** |
 | P1.5 | ssh-agent プロトコル(サーバー側: request identities / sign / 応答形式) | コーデック往復 + **ローカル e2e: この VM で agent を立てて `ssh-add -l`・`ssh-keygen -Y sign` + verify(allowed_signers)** |

@@ -1,8 +1,0 @@
-import {
-  "mbw/mbw/src/ssh/keys",
-  "mbw/mbw/src/ssh/msg",
-  "mbw/mbw/src/ssh/wire",
-  "mbw/mbw/src/runtime/policy",
-}
-
-pkgtype(kind: "library")

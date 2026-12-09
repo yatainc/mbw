@@ -8,6 +8,8 @@ pub fn keyset_from_bytes(Bytes) -> KeySet raise VaultError
 
 pub fn unlock(KeySet, String, String, Array[(String, String)]) -> VaultKeys raise VaultError
 
+pub fn unlock_with_user_key(KeySet, String, Array[(String, String)]) -> VaultKeys raise VaultError
+
 pub fn unwrap_item_key(KeySet, String) -> KeySet raise VaultError
 
 pub fn unwrap_org_key(Bytes, String) -> KeySet raise VaultError

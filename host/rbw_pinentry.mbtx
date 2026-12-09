@@ -1,0 +1,29 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/encoding/utf8",
+}
+----
+
+///|
+/// Test-only pinentry for the throwaway rbw profile. Never ship or install it.
+async fn main {
+  @stdio.stdout.write(b"OK mbw fixture pinentry\n")
+  while @stdio.stdin.read_until(b"\n") is Some(line) {
+    let cmd = @utf8.decode(line).trim()
+    let reply = if cmd == "GETPIN" {
+      b"D mbw-e2e-password\nOK\n"
+    } else if cmd == "BYE" {
+      @stdio.stdout.write(b"OK\n")
+      return
+    } else if cmd.has_prefix("SET") ||
+      cmd.has_prefix("OPTION ") ||
+      cmd == "RESET" {
+      b"OK\n"
+    } else {
+      b"ERR 275 unknown command\n"
+    }
+    @stdio.stdout.write(reply)
+  }
+}

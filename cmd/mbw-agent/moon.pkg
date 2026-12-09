@@ -6,10 +6,8 @@ import {
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/raw_fd",
   "moonbitlang/core/async/types",
-  "mbw/mbw/src/ssh/agent",
   "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/runtime/daemon",
-  "mbw/mbw/src/ssh/keys",
   "mbw/mbw/src/ssh/msg",
   "mbw/mbw/src/ssh/uds",
 }

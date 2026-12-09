@@ -11,7 +11,7 @@ import {
 ///| Regenerates the fixtures frozen in src/crypto/kdf/kdf_test.mbt with
 ///| openssl as the independent implementation — `openssl kdf` PBKDF2 and
 ///| HKDF EXPAND_ONLY — and verifies the values still match.
-///| Usage: nix develop -c moon run host/gen_kdf_fixture.mbtx
+///| Usage: nix develop -c moon run --target native host/gen_kdf_fixture.mbtx
 
 const EMAIL : String = "User@Example.com " // exercises trim + lowercase
 const PASSWORD : String = "correct horse battery staple"

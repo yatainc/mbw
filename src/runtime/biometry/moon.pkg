@@ -1,5 +1,6 @@
 import {
-  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/async",
   "moonbitlang/core/env",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
@@ -9,6 +10,7 @@ pkgtype(kind: "library")
 
 options(
   "allow-experimental-packages": [
+    "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
   ],

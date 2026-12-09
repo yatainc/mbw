@@ -14,8 +14,6 @@
 
 ///|     [--ssh-socket <path>] [--control-socket <path>]
 
-///|     [--key <openssh-file>]...   (dev: load keys without a vault)
-
 ///|
 
 ///| Starts locked. The CLI sends UNLOCK <password> over the control
@@ -28,7 +26,7 @@
 /// Lock timeout auto-locks. STOP exits.
 fn usage() -> Unit {
   println(
-    "usage: mbw-agent [--config <path>] [--ssh-socket <path>] [--control-socket <path>] [--key <file>]...",
+    "usage: mbw-agent [--config <path>] [--ssh-socket <path>] [--control-socket <path>]",
   )
 }
 
@@ -67,32 +65,7 @@ async fn serve_ssh_connection(
       Some(b) => b
       None => return
     }
-    // Check lock state per request (lock takes effect on live connections)
-    if rt.daemon.locked {
-      let response = @msg.AgentResponse::Failure
-      let frame = @msg.encode_response(response)
-      stream.write(frame) catch {
-        _ => return
-      }
-      continue
-    }
-    // Dispatch: sealed keys path (vault mode) or plaintext path (dev mode)
-    // M-10/H-8: vault mode goes through daemon's handle_agent_request
-    // (policy check + audit + sealed key unseal all in one place)
-    let response : @msg.AgentResponse = if rt.dev_mode {
-      // Dev mode: plaintext keys from --key files (no vault)
-      // M-R3-5: dev mode also goes through policy/audit
-      @agent.handle_request_with_policy(
-        rt.store,
-        rt.daemon.policy,
-        rt.daemon.audit,
-        body,
-      )
-    } else {
-      // Vault mode: sealed SSH keys (policy + audit + in-memory encryption)
-      @daemon.handle_agent_request(rt, body)
-    }
-    let frame = @msg.encode_response(response)
+    let frame = @msg.encode_response(@daemon.handle_agent_request(rt, body))
     stream.write(frame) catch {
       _ => return
     }
@@ -129,13 +102,10 @@ async fn serve_control_connection(
 
 ///|
 /// Parse command-line arguments.
-fn parse_args(
-  args : Array[String],
-) -> (String?, String?, String?, Array[String]) {
+fn parse_args(args : Array[String]) -> (String?, String?, String?) {
   let mut config : String? = None
   let mut ssh_socket : String? = None
   let mut control_socket : String? = None
-  let keys : Array[String] = []
   let mut i = 0
   while i < args.length() {
     let has_value = i + 1 < args.length()
@@ -156,11 +126,6 @@ fn parse_args(
           control_socket = Some(value)
           i = i + 1
         }
-      "--key" =>
-        if has_value {
-          keys.push(value)
-          i = i + 1
-        }
       // L-R3-17: fail-fast on unknown arguments (prevents silent
       // misconfiguration — the e2e flag rename went unnoticed for
       // this exact reason)
@@ -172,7 +137,7 @@ fn parse_args(
     }
     i = i + 1
   }
-  (config, ssh_socket, control_socket, keys)
+  (config, ssh_socket, control_socket)
 }
 
 ///|
@@ -213,40 +178,6 @@ async fn load_config_or_default(path : String?) -> @config.Config? {
 }
 
 ///|
-/// Load dev-mode keys (OpenSSH files) into the agent store.
-async fn load_dev_keys(
-  rt : @daemon.AgentRuntime,
-  key_files : Array[String],
-) -> Bool {
-  for file in key_files {
-    let text = @fs.read_text(file) catch {
-      _ => {
-        println("error: cannot read key file \{file}")
-        return false
-      }
-    }
-    // Prefer the key's own embedded comment; fall back to the filename
-    let effective : String = try {
-      let (_, embedded) = @keys.parse_openssh_private_with_comment(text)
-      if embedded.length() > 0 {
-        embedded
-      } else {
-        file
-      }
-    } catch {
-      _ => file
-    }
-    rt.store.add_openssh(text, effective) catch {
-      _ => {
-        println("error: bad key \{file}")
-        return false
-      }
-    }
-  }
-  true
-}
-
-///|
 /// Main entry point.
 async fn main {
   let all_args = @env.args()
@@ -260,9 +191,7 @@ async fn main {
   }
   // No args: run with defaults (daemon mode)
 
-  let (config_arg, ssh_socket_arg, control_socket_arg, key_files) = parse_args(
-    args,
-  )
+  let (config_arg, ssh_socket_arg, control_socket_arg) = parse_args(args)
 
   // Load config
   let cfg = match load_config_or_default(config_arg) {
@@ -287,27 +216,11 @@ async fn main {
   // Create the runtime
   let rt = @daemon.AgentRuntime::new(cfg)
 
-  // Dev mode: load keys from files (skip vault)
-  if key_files.length() > 0 {
-    if !load_dev_keys(rt, key_files) {
-      return
-    }
-    // Dev mode: treat as unlocked (no vault, but keys loaded)
-    // H-R3-1 fix: use unlock_dev to set unlocked_at (prevents auto-lock
-    // after ~1 second from the timeout checker)
-    rt.dev_mode = true
-    rt.daemon.unlock_dev()
-    println(
-      "mbw-agent: \{rt.store.entries.length()} dev key(s) on \{ssh_socket}",
-    )
-  } else {
-    println("mbw-agent: locked (vault keys not loaded)")
-  }
+  println("mbw-agent: locked (vault keys not loaded)")
   println("ssh socket: \{ssh_socket}")
   println("control: \{control_socket}")
 
   // Listen on SSH socket
-  @uds.uds_remove(ssh_socket)
   let ssh_server : @uds.UdsServer = @uds.UdsServer::listen(ssh_socket) catch {
     @uds.OsError(n) => {
       println("error: ssh socket listen failed (errno \{n})")
@@ -320,7 +233,6 @@ async fn main {
   }
 
   // Listen on control socket
-  @uds.uds_remove(control_socket)
   let control_server : @uds.UdsServer = @uds.UdsServer::listen(control_socket) catch {
     @uds.OsError(n) => {
       println("error: control socket listen failed (errno \{n})")
@@ -334,14 +246,10 @@ async fn main {
     }
   }
 
-  // Policy for SSH signing
-  // H-8: policy lives on rt.daemon (single source of truth)
-  // H-1 fix: allow read/totp for all items (matching current UX).
-  // TODO (M-5): move to config file with per-item policy.
-  rt.daemon.policy.allow("*", "list")
-  rt.daemon.policy.allow("*", "sign")
-  rt.daemon.policy.allow("*", "read")
-  rt.daemon.policy.allow("*", "totp")
+  // TODO (M-5): move default rules into config with per-item policy.
+  for operation in ["list", "sign", "read", "totp"] {
+    rt.policy.allow("*", operation)
+  }
 
   // Main loop: serve both sockets + timeout checker
   let interval : Int32 = cfg.accept_interval_ms

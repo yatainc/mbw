@@ -14,7 +14,7 @@ import {
 ///| with openssl as the independent implementation — `openssl enc` for the
 ///| AES-256-CBC ciphertext and `openssl dgst -mac hmac` for the MAC — and
 ///| verifies the values still match.
-///| Usage: nix develop -c moon run host/gen_encstring_fixture.mbtx
+///| Usage: nix develop -c moon run --target native host/gen_encstring_fixture.mbtx
 
 const ENC_KEY : String = "5fb2ab76ed9bda034b192c48c7069359252fccda168d925acc0ae7d316c0b53e"
 const MAC_KEY : String = "348a629f5ceed032c3e8706ec47d9bfafb00fb4250b018dd965435ca50cb836e"
@@ -128,7 +128,7 @@ fn unhex(s : String) -> Bytes {
 }
 
 ///| M7: regenerate the RSA-OAEP fixture (same key as encstring_tests).
-///| Run: nix develop -c moon run host/gen_encstring_fixture.mbtx
+///| Run: nix develop -c moon run --target native host/gen_encstring_fixture.mbtx
 async fn regenerate_rsa() -> Unit {
   // Generate a fresh RSA key
   let dir = "/tmp/mbw_rsa_gen"

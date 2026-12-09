@@ -13,7 +13,7 @@
 ///| parsing path exercised.
 
 ///|
-/// Usage: nix develop -c moon run host/sign_verify
+/// Public entry point: nix develop -c moon run --target native host/sign_verify.mbtx
 const MESSAGE : String = "mbw sign verify loop payload 2026-11-28\n"
 
 ///|
@@ -150,6 +150,11 @@ async fn run_case(dir : String, pubblob : Bytes, sigblob : Bytes) -> Bool {
 
 ///|
 async fn main {
+  @async.with_timeout(60_000, verify_signatures)
+}
+
+///|
+async fn verify_signatures() -> Unit {
   let mut failures = 0
 
   // ---- ed25519 ----

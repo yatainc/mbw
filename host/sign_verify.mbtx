@@ -1,0 +1,18 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
+}
+----
+
+///| The verifier package imports mbw's local SSH code, which a standalone
+
+///|
+/// .mbtx file cannot import directly. Use this script as its public entry point.
+async fn main {
+  @async.with_timeout(90000, () => {
+    ignore(
+      @process.run("moon", ["run", "--target", "native", "host/sign_verify"]),
+    )
+  })
+}

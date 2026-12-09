@@ -46,8 +46,8 @@ fn usage() -> Unit {
   println("usage: mbw <command> [options]")
   println("")
   println("commands:")
-  println("  unlock          unlock the vault (agent or one-shot)")
-  println("  lock            lock the vault")
+  println("  unlock [--enroll-touchid|--touchid]  unlock the vault")
+  println("  lock [--forget-touchid]              lock the vault")
   println("  status          show agent and vault status")
   println("  list            list SSH key fingerprints (alias: keys)")
 
@@ -62,7 +62,7 @@ fn usage() -> Unit {
   println("  preflight       verify setup (exit 0 = ready)")
   println("  version         show version")
   println("")
-  println("password sources: MBW_PASSWORD env (one-shot mode)")
+  println("password source: MBW_PASSWORD env (not needed for --touchid)")
   println("agent socket: ~/.config/mbw/control.sock")
 }
 
@@ -193,17 +193,22 @@ async fn load_config() -> @config.Config? {
 async fn control_command(command : String, ok_msg? : String) -> Int32 {
   match send_control(command) {
     Some(r) => {
-      let ok = !r.has_prefix("ERROR")
-      if ok && ok_msg is Some(msg) {
-        println(msg)
-      } else {
-        println("\{r}")
+      if r.has_prefix("ERROR") {
+        println(r)
+        return 1
       }
-      if ok {
-        0
+      if ok_msg is Some(msg) {
+        if r == "ok" {
+          println(msg)
+        } else if r.split_once("\n") is Some(("ok", warnings)) {
+          println("\{msg}\n\{warnings}")
+        } else {
+          return fail_with("unexpected agent response")
+        }
       } else {
-        1
+        println(r)
       }
+      0
     }
     None => fail_with("agent not running")
   }
@@ -240,41 +245,35 @@ async fn cli_main() -> Int32 {
       0
     }
     "unlock" => {
-      let password = match @env.get_env_var("MBW_PASSWORD") {
-        Some(p) => p
-        None => return fail_with("MBW_PASSWORD not set")
-      }
-      // Auto-spawn the agent if not running
-      if !agent_running() {
-        if !ensure_agent() {
-          return fail_with("agent not running and auto-spawn failed")
-        }
-      }
-      match send_control("UNLOCK \{password}") {
-        // H-R3-4: "ok\nwarning: ..." also means success (SSH key
-        // decryption warnings don't make the unlock fail)
-        Some(r) =>
-          if r.has_prefix("ok") {
-            println("unlocked")
-            // print any warning lines to stderr
-            let lines = r.split("\n")
-            let mut first = true
-            for line in lines {
-              if first {
-                first = false
-              } else {
-                println("\{line}")
-              }
-            }
-            0
-          } else {
-            println("\{r}")
-            1
+      let request = match args {
+        ["unlock", "--touchid"] => "UNLOCK_TOUCHID"
+        ["unlock"] | ["unlock", "--enroll-touchid"] => {
+          let password = match @env.get_env_var("MBW_PASSWORD") {
+            Some(p) => p
+            None => return fail_with("MBW_PASSWORD not set")
           }
-        None => return fail_with("agent not running — start with: mbw-agent")
+          let verb = if args.length() == 2 {
+            "UNLOCK_ENROLL_TOUCHID"
+          } else {
+            "UNLOCK"
+          }
+          "\{verb} \{password}"
+        }
+        _ => return fail_with("usage: mbw unlock [--enroll-touchid|--touchid]")
       }
+      // Offline Touch ID never starts a new daemon: enrollment is process-local.
+      if request != "UNLOCK_TOUCHID" && !ensure_agent() {
+        return fail_with("agent not running and auto-spawn failed")
+      }
+      control_command(request, ok_msg="unlocked")
     }
-    "lock" => control_command("LOCK", ok_msg="locked")
+    "lock" =>
+      match args {
+        ["lock"] => control_command("LOCK", ok_msg="locked")
+        ["lock", "--forget-touchid"] =>
+          control_command("LOCK_FORGET_TOUCHID", ok_msg="locked")
+        _ => fail_with("usage: mbw lock [--forget-touchid]")
+      }
     "status" =>
       match send_control("STATUS") {
         Some(r) => {
@@ -351,41 +350,25 @@ async fn ensure_agent() -> Bool {
   if agent_running() {
     return true
   }
-  // Find the agent binary
-  let agent_path : String? = match @env.get_env_var("MBW_AGENT") {
-    Some(p) => if @fs.exists(p) { Some(p) } else { None }
-    None => {
-      // Look in common locations
-      let candidates : Array[String] = [
-        // P0-1 (High-3/C-1): user-writable bin path REMOVED
-        // allows master password theft via trojan agent.
-        // Only MBW_AGENT env or admin-owned paths are allowed.
-        "/usr/local/bin/mbw-agent",
-      ]
-      // H-R3-5: CWD-relative paths removed (arbitrary binary execution
-      // from a malicious checkout). Dev builds require MBW_AGENT env.
-      // MBW_AGENT takes precedence above.
-      let mut found : String? = None
-      for c in candidates {
-        if @fs.exists(c) {
-          found = Some(c)
-          break
-        }
-      }
-      found
+  // Only the fixed install path or an explicit absolute developer override.
+  let path = @env.get_env_var("MBW_AGENT").unwrap_or("/usr/local/bin/mbw-agent")
+  guard path.has_prefix("/") && @fs.exists(path) else { return false }
+  // Do not retain the CLI's MBW_PASSWORD in the long-lived daemon environment.
+  let env : Map[String, String] = Map([])
+  for
+    key in [
+      "HOME", "MBW_CA_FILE", "MBW_SE_HELPER", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    ] {
+    if @env.get_env_var(key) is Some(value) {
+      env.set(key, value)
     }
   }
-  let path = match agent_path {
-    Some(p) => p
-    None => return false
-  }
-  // spawn the agent
-  // Spawn the agent (detached, orphan)
   let _agent = @process.spawn_orphan(
     path,
     [],
-    // M-R3-7: Discard instead of Collect (no one reads the pipes;
-    // Collect would block the agent if it writes >64KB to stderr)
+    extra_env=env,
+    inherit_env=false,
+    stdin=@process.Empty,
     stdout=@process.Discard,
     stderr=@process.Discard,
   ) catch {

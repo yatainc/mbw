@@ -1,0 +1,43 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/json",
+}
+----
+
+///|
+/// Validate the agent-owned socket LaunchAgent template on macOS.
+async fn main {
+  let result = @process.run(
+    "/usr/bin/plutil",
+    [
+      "-convert", "json", "-o", "-", "cmd/mbw-se-helper/assets/com.mbw.agent.plist",
+    ],
+    stdout=@process.Collect,
+  )
+  guard @json.parse(result.stdout_text()) is Object(job) else {
+    fail("expected a LaunchAgent dictionary")
+  }
+  assert_true(job.get("Label") is Some(String("com.mbw.agent")))
+  assert_true(job.get("RunAtLoad") is Some(True))
+  assert_true(job.get("KeepAlive") is Some(True))
+  assert_true(job.get("Sockets") is None)
+  if job.get("EnvironmentVariables") is Some(value) {
+    assert_true(value is Object(env) && env.get("HOME") is None)
+  }
+  guard job.get("ProgramArguments")
+    is Some(Array([String(program), ..] as args)) else {
+    fail("missing program arguments")
+  }
+  assert_true(program.has_prefix("/"))
+  for arg in args {
+    assert_true(arg is String(word) && !word.is_empty() && !word.contains("~"))
+  }
+  for key in ["StandardOutPath", "StandardErrorPath"] {
+    if job.get(key) is Some(path) {
+      assert_true(path is String(value) && value.has_prefix("/"))
+    }
+  }
+  println("OK: agent-owned socket LaunchAgent template is valid")
+}

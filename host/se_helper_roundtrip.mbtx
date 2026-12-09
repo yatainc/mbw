@@ -1,0 +1,71 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
+  "moonbitstack/moonseed@0.2.1",
+  "moonbitstack/moonseed@0.2.1/system",
+}
+----
+
+///|
+/// Interactive check. Use a signed helper compiled with -D MBW_SE_TEST.
+async fn invoke(
+  helper : String,
+  args : Array[String],
+  data : Bytes,
+) -> @process.ProcessResult {
+  let mut result = None
+  @async.with_timeout(65000, () => {
+    @async.with_task_group(group => {
+      let (input, writer) = @process.write_to_process()
+      group.spawn_bg(() => {
+        defer writer.close()
+        writer.write(data) catch {
+          _ => ()
+        }
+      })
+      result = Some(
+        @process.run(
+          helper,
+          args,
+          stdin=@process.Shared(input),
+          stdout=@process.Collect,
+          stderr=@process.Collect,
+          accepted_exit_code=_ => true,
+        ),
+      )
+    })
+  })
+  result.unwrap()
+}
+
+///|
+async fn main {
+  guard @env.args()[:] is [_, helper] else {
+    println(
+      "usage: moon run --target native host/se_helper_roundtrip.mbtx -- <test-helper>",
+    )
+    @env.exit(2)
+  }
+  let helper = @fs.realpath(helper)
+  let data = @moonseed.bytes(64, @system.source)
+  assert_true(invoke(helper, ["wrap"], data[:63].to_owned()).exit_code != 0)
+  assert_true(invoke(helper, ["wrap"], data + b"\x00").exit_code != 0)
+  assert_true(invoke(helper, ["wrap", "unexpected-argv"], data).exit_code != 0)
+  let wrapped = invoke(helper, ["wrap"], data)
+  if wrapped.exit_code != 0 {
+    println("Secure Enclave wrap failed (exit \{wrapped.exit_code})")
+    @env.exit(1)
+  }
+  let ciphertext = wrapped.stdout_text().trim().to_owned()
+  assert_true(!ciphertext.is_empty())
+  println("Approve the Touch ID prompt for the positive check.")
+  let opened = invoke(helper, ["unwrap", ciphertext], b"")
+  assert_true(opened.exit_code == 0 && opened.stdout_binary() == data)
+  println("Cancel the next Touch ID prompt for the negative check.")
+  let cancelled = invoke(helper, ["unwrap", ciphertext], b"")
+  assert_true(cancelled.exit_code != 0 && cancelled.stdout_binary().is_empty())
+  println("Secure Enclave test: matching plaintext and cancellation verified")
+}

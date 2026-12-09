@@ -12,29 +12,6 @@
     <true/>
     <key>KeepAlive</key>
     <true/>
-    <key>Sockets</key>
-    <dict>
-        <key>SSHAgent</key>
-        <dict>
-            <key>SockPathName</key>
-            <string>~/.config/mbw/agent.sock</string>
-            <key>SockPathMode</key>
-            <integer>384</integer>
-        </dict>
-        <key>Control</key>
-        <dict>
-            <key>SockPathName</key>
-            <string>~/.config/mbw/control.sock</string>
-            <key>SockPathMode</key>
-            <integer>384</integer>
-        </dict>
-    </dict>
-    <key>StandardErrorPath</key>
-    <string>~/.config/mbw/agent.stderr</string>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>HOME</key>
-        <string>~</string>
-    </dict>
+    <!-- The daemon creates and owns both sockets (0600). -->
 </dict>
 </plist>

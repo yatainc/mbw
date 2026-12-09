@@ -1,186 +1,54 @@
-# mbw リリース前チェックリスト
+# macOS リリース前チェックリスト
 
-リリース前に実行する手動確認項目。CIで自動検証できない部分(SE/Touch ID/Mac実機)を補完する。
+## 1. Darwin ビルドとローカル E2E
 
-## 前提
+Apple Silicon Mac、Xcode Command Line Tools、Nix、Docker（テスト Vaultwarden 用）を使用する。
 
-- CI(Linux + macOS)が全て PASS していること
-- テスト: `moon test` (104 wasm + 105 native) 全緑
-- E2E: agent_e2e + vault_e2e + sign_verify + protocol_check + rbw_bitforbit 全 PASS
-
-## 1. Swift helper: SE鍵生成・Touch ID (Mac実機のみ)
-
-```bash
-# ビルド
-cd cmd/mbw-se-helper
-swiftc -O -o /tmp/mbw-se-helper main.swift
-codesign --force --sign "Developer ID Application: <YOUR_NAME>" \
-  --entitlements entitlements.plist --options runtime /tmp/mbw-se-helper
-
-# ① SE鍵ペア生成 (Touch ID不要)
-PUB=$(/tmp/mbw-se-helper generate)
-echo "SE public key: $PUB"
-# 期待: base64エンコードされた公開鍵(60文字以上)
-# 失敗した場合: "SE key not found" / "create-key: ..." エラー
-
-# ② Wrap (公開鍵操作、Touch ID不要)
-TEST=$(echo -n "release-test" | base64)
-SEALED=$(/tmp/mbw-se-helper wrap "$PUB" "$TEST")
-# 期待: base64エンコードされた暗号文(100文字以上)
-
-# ③ Unwrap (★ Touch ID プロンプトが表示される ★)
-UNSEALED=$(echo "$SEALED" | /tmp/mbw-se-helper unwrap)
-# 期待: Touch IDダイアログが表示され、指紋認証後に元データが復号される
-# 確認: "$TEST" == "$UNSEALED" であること
+```sh
+nix develop -c moon check --target native --no-mbti --deny-warn
+nix develop -c moon test
+nix develop -c moon test --target native --deny-warn
+nix develop -c moon build cmd/mbw cmd/mbw-agent --target native
+nix develop -c moon run --target native host/sign_verify.mbtx
+nix develop -c moon run --target native host/validate_plist.mbtx
+nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
+  --docker --tls --launchd --simulate-touchid
 ```
 
-### チェック項目
-- [ ] `generate` が成功し、公開鍵が返される
-- [ ] `wrap` が成功し、暗号文が返される
-- [ ] `unwrap` で **Touch ID プロンプトが表示される**
-- [ ] 指紋認証後に平文が正しく復号される
-- [ ] Touch ID をキャンセルした場合、エラーで終了する(ハングしない)
-- [ ] Touch ID を3回失敗した場合、パスワードフォールバックに切り替わる
+- [ ] HTTPS：未信頼のテストCAは拒否され、`MBW_CA_FILE` で明示したCAでは解錠できる。デフォルトは既定のTLS信頼ストア。証明書検証の無効化はしない。
+- [ ] Vaultwardenから読み込んだ鍵をApple標準の `ssh-add -l/-T`、`ssh-keygen -Y sign/verify`、`git commit -S` / `git verify-commit` で検証できる。ロック後は署名できない。
+- [ ] 使い捨てLaunchAgentの `bootstrap` / `bootout`、2ソケットの0600、KeepAliveでロック状態に戻ることを確認する。普段のLaunchAgentには触れない。
+- [ ] 模擬ヘルパーで、キャンセル後もlocked、ロック後のオフライン再解錠、`sync` の拒否、登録削除と再起動後の再解錠拒否を確認する。これはTouch IDハードウェアの検証ではない。
 
-## 2. mbw-agent: vault unlock + Touch ID (Mac実機)
+Linux CI は同じ `.mbtx` を `--simulate-touchid --rbw` で実行する（`--docker` なしで Nix の Vaultwarden を起動）。`--rbw` は隔離した rbw プロファイルで同じテスト鍵の復号バイトを比較し、秘密鍵を出力しない。`--rbw` と `--tls` は別々に実行する。
 
-```bash
-# agent起動
-mbw-agent &
-sleep 2
+## 2. Secure Enclave / Touch ID 実機
 
-# Unlock (SE + Touch ID経路 — P2E実装後)
-MBW_PASSWORD=<password> mbw unlock
-# または (P2E実装後): mbw unlock --touchid
-# 期待: Touch ID 1回でvaultがunlockされる
+ログイン中のGUIセッションでTouch IDを登録したMacと、Data Protection KeychainにアクセスできるApple署名IDを使用する。テスト用の鍵は本番用と別。ダミーデータは匿名パイプで往復し、ファイルやターミナルに出さない。
 
-# 以降の操作はlock_timeoutまでTouch IDなし
-mbw password <item-name>
-mbw totp <item-name>
-mbw status
+```sh
+work=$(mktemp -d)
+helper="$work/mbw-se-helper"
+swiftc -warnings-as-errors -O -D MBW_SE_TEST -o "$helper" cmd/mbw-se-helper/main.swift
+codesign --force --sign '<Apple signing identity>' --identifier com.mbw.se-helper.test \
+  --options runtime --entitlements cmd/mbw-se-helper/entitlements.plist "$helper"
+codesign --verify --strict "$helper"
+nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- "$helper"
+nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
+  --docker --tls --launchd --helper "$helper"
+# テスト完了後にテスト用Keychain鍵を明示的に削除する
+"$helper" reset
 ```
 
-### チェック項目
-- [ ] `mbw unlock` がTouch ID経由で動作する(パスワード不要)
-- [ ] unlock後、`mbw password X` が即座に動作する(Touch ID再要求なし)
-- [ ] `lock_timeout` 経過後に自動lockされる
-- [ ] lock後にSSH接続が拒否される(`ssh-add -l` が失敗)
+- [ ] 1回目のTouch IDを承認するとバイト列が一致し、次のTouch IDをキャンセルすると平文が出ない。
+- [ ] テストvaultの `unlock --enroll-touchid` → `lock` → `unlock --touchid` → SSH署名が通る。
+- [ ] 指紋セットを変更した専用テスト環境で古いラップの再解錠が失敗し、パスワード解錠に戻れる。必要ならテスト鍵を `reset` して再登録する。
+- [ ] `-34018` でKeychainアクセスが拒否された場合は、Apple署名ID・署名識別子・プロビジョニングを確認する。アドホック署名の構文検証は上記実機確認の代替ではない。
 
-## 3. SSH署名: vault鍵でのgitコミット署名 (Mac実機)
+## 3. ユーザーのLaunchAgentとGitHub Verified
 
-```bash
-# SSH_AUTH_SOCK設定
-export SSH_AUTH_SOCK=~/.config/mbw/agent.sock
-
-# 署名テスト
-echo "release check" > /tmp/release_test.txt
-ssh-keygen -Y sign -f <vault-pubkey-file> -I test -n file /tmp/release_test.txt
-
-# 検証
-ssh-keygen -Y verify -f allowed_signers -I test -n file \
-  -s /tmp/release_test.txt.sig < /tmp/release_test.txt
-```
-
-### チェック項目
-- [ ] vault内のSSH鍵で`ssh-keygen -Y sign`が成功する
-- [ ] 署名が`ssh-keygen -Y verify`で検証される
-- [ ] `git commit -S` でコミット署名ができる
-
-## 4. launchd: 自動起動・KeepAlive (Mac実機)
-
-```bash
-# plistインストール
-cp cmd/mbw-se-helper/assets/com.mbw.agent.plist \
-   ~/Library/LaunchAgents/com.mbw.agent.plist
-# ProgramArgumentsのパスを実際のインストール先に修正
-
-# ロード
-launchctl load ~/Library/LaunchAgents/com.mbw.agent.plist
-
-# 確認
-sleep 3
-launchctl list | grep com.mbw.agent
-# 期待: PIDが表示される(起動している)
-
-# ソケット確認
-ls -la ~/.config/mbw/agent.sock
-# 期待: srw------- (0600)
-
-# KeepAlive確認(プロセスkill後の自動復帰)
-kill $(launchctl list | grep com.mbw.agent | awk '{print $1}')
-sleep 3
-launchctl list | grep com.mbw.agent
-# 期待: 新しいPIDで再起動されている
-
-# アンロード
-launchctl unload ~/Library/LaunchAgents/com.mbw.agent.plist
-```
-
-### チェック項目
-- [ ] `launchctl load` でagentが起動する
-- [ ] agent socket (0600) が作成される
-- [ ] プロセスkill後、KeepAliveで自動復帰する
-- [ ] `launchctl unload` で正常停止する
-- [ ] 再起動後にSSH鍵がserveされる(vault unlockが必要)
-
-## 5. GitHub Verified (外部、1回のみ)
-
-```bash
-# 公開鍵をGitHubに登録
-gh ssh-key add -t "mbw signing" < <(mbw pubkey <key-name>)
-
-# 署名コミットをpush
-git commit -S -m "test: signed commit"
-git push
-
-# GitHubでVerifiedバッジを確認
-gh api repos/{owner}/{repo}/commits/{sha} --jq '.commit.verification'
-```
-
-### チェック項目
-- [ ] GitHubにsigning keyが登録される
-- [ ] 署名コミットに **Verified** バッジが付く
-- [ ] `verification.verified == true` がAPIから返る
-
-## 6. パフォーマンス・メモリ (Mac実機)
-
-```bash
-# agent起動後のメモリ使用量
-ps aux | grep mbw-agent | grep -v grep | awk '{print "RSS: " $6/1024 " MB"}'
-# 期待: < 10 MB (locked時 ~3MB, unlocked時 ~5MB)
-
-# unlock速度
-time (MBW_PASSWORD=<pw> mbw unlock)
-# 期待: < 2秒 (KDF含む、ローカルVaultwardenの場合)
-
-# 署名レイテンシ
-time (ssh-keygen -Y sign -f <pubkey> -I test -n file <file>)
-# 期待: < 100ms (1回あたり)
-```
-
-### チェック項目
-- [ ] メモリ使用量が10MB未満
-- [ ] unlockが2秒以内(ネットワーク込み)
-- [ ] 署名が100ms以内(1回あたり)
-
----
-
-## 結果記録
-
-| 項目 | 結果 | 備考 |
-|------|------|------|
-| SE鍵生成 | ☐ | Touch ID 不要 |
-| ECIES wrap/unwrap | ☐ | Touch ID 1回 |
-| vault unlock (Touch ID) | ☐ | Touch ID 1回 |
-| SSH署名 (vault鍵) | ☐ | |
-| launchd自動起動 | ☐ | |
-| KeepAlive復帰 | ☐ | |
-| GitHub Verified | ☐ | 1回のみ |
-| メモリ < 10MB | ☐ | |
-| unlock < 2s | ☐ | |
-
-**全項目✅でリリース可能。**
-
----
-
-*このチェックリストはリリースごとに実行する。CIで検証済みの項目(90%)はここに含めない。*
+1. `~/.config/mbw/` を0700で作成し、テストvaultの `config.json` を用意する。信頼できる配置先に `mbw` / `mbw-agent` をインストールする。
+2. [`com.mbw.agent.plist`](../cmd/mbw-se-helper/assets/com.mbw.agent.plist) の `ProgramArguments` の先頭を実際の絶対パスに合わせ、`~/Library/LaunchAgents/` へ配置する。`Sockets` と `HOME=~` は追加しない。
+3. `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.mbw.agent.plist"`。停止は `launchctl bootout "gui/$(id -u)/com.mbw.agent"`。`MBW_PASSWORD` をplistに記載しない。
+4. GitHubのテスト用リポジトリに限り、vault鍵の**公開鍵**をアカウントに `signing` キーとして登録し、同鍵で署名したテストコミットをpushして `gh api repos/OWNER/REPO/commits/SHA --jq '.commit.verification.verified'` が `true` であることを確認する。認証用のpush鍵とコミット署名鍵は別でもよい。
+5. dogfoodingでロック期限、スリープ復帰、再起動、証明書・ネットワークエラーからの復帰、日常の署名操作を確認する。

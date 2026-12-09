@@ -1,0 +1,973 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/tls",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/hex",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitstack/mooncrypt@0.5.2/cipher/aes",
+  "moonbitstack/mooncrypt@0.5.2/cipher/mode",
+  "moonbitstack/mooncrypt@0.5.2/hash/sha2",
+  "moonbitstack/mooncrypt@0.5.2/kdf/pbkdf2",
+  "moonbitstack/mooncrypt@0.5.2/mac/hmac",
+  "moonbitstack/mooncrypt@0.5.2/spec",
+  "moonbitstack/moonseed@0.2.1",
+  "moonbitstack/moonseed@0.2.1/system",
+}
+----
+
+///|
+/// Isolated Vaultwarden → production mbw → stock OpenSSH transcript.
+const EMAIL = "mbw-e2e@example.com"
+
+///|
+const PASSWORD = "mbw-e2e-password"
+
+///|
+const ITERATIONS = 100000
+
+///|
+const BUILD = "_build/native/debug/build/cmd"
+
+///|
+async fn command(
+  program : String,
+  args : Array[String],
+  environment? : Map[String, String],
+  input~ : Bytes = b"",
+  timeout~ : Int32 = 90000,
+) -> @process.ProcessResult {
+  let invoke = async fn(stdin : @process.ProcessInput) {
+    @process.run(
+      program,
+      args,
+      stdin~,
+      stdout=@process.Collect,
+      stderr=@process.Collect,
+      inherit_env=environment is None,
+      extra_env=environment.unwrap_or({}),
+    )
+  }
+  @async.with_timeout(timeout, () => {
+    if input.is_empty() {
+      return invoke(@process.Empty)
+    }
+    let mut result = None
+    @async.with_task_group(group => {
+      let (stdin, writer) = @process.write_to_process()
+      group.spawn_bg(() => {
+        defer writer.close()
+        writer.write(input)
+      })
+      result = Some(invoke(@process.Shared(stdin)))
+    })
+    result.unwrap()
+  })
+}
+
+///|
+async fn run(
+  program : String,
+  args : Array[String],
+  environment? : Map[String, String],
+  input~ : Bytes = b"",
+  ok~ : Bool = true,
+  timeout~ : Int32 = 90000,
+) -> String {
+  let result = command(program, args, environment?, input~, timeout~)
+  if (result.exit_code == 0) != ok {
+    // Never print arguments, stdout, or stderr: these may include fixture secrets.
+    fail("unexpected exit status \{result.exit_code} from \{program}")
+  }
+  result.stdout_text().trim().to_owned()
+}
+
+///|
+async fn run_quiet(
+  program : String,
+  args : Array[String],
+  environment? : Map[String, String],
+  input~ : Bytes = b"",
+  ok~ : Bool = true,
+  timeout~ : Int32 = 90000,
+) -> Unit {
+  ignore(run(program, args, environment?, input~, ok~, timeout~))
+}
+
+///|
+/// Register best-effort cleanup before starting an external resource. The
+/// successful path can still verify shutdown explicitly where it matters.
+fn cleanup_command(
+  group : @async.TaskGroup,
+  program : String,
+  args : Array[String],
+  environment? : Map[String, String],
+) -> Unit {
+  group.add_defer(() => {
+    @async.protect_from_cancel(() => {
+      run_quiet(program, args, environment?, timeout=15000)
+    }) catch {
+      _ => ()
+    }
+  })
+}
+
+///|
+async fn[X] wait_for(probe : async () -> X?, description : String) -> X {
+  for _ in 0..<150 {
+    let result = @async.with_timeout(1000, probe) catch { _ => None }
+    if result is Some(value) {
+      return value
+    }
+    @async.sleep(100)
+  }
+  fail("timed out waiting for \{description}")
+}
+
+///|
+fn field(value : Json, key : String) -> Json raise {
+  guard value is Object(obj) && obj.get(key) is Some(v) else {
+    fail("missing JSON field: \{key}")
+  }
+  v
+}
+
+///|
+fn text(value : Json) -> String raise {
+  guard value is String(s) else { fail("expected JSON string") }
+  s
+}
+
+///|
+async fn certificates(work : String) -> String {
+  let ca = work + "/ca.pem"
+  let ca_key = work + "/ca.key"
+  let cert = work + "/server.pem"
+  let key = work + "/server.key"
+  let csr = work + "/server.csr"
+  let ext = work + "/ext.cnf"
+  run_quiet("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=mbw e2e test CA",
+    "-keyout", ca_key, "-out", ca,
+  ])
+  run_quiet("openssl", [
+    "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout",
+    key, "-out", csr,
+  ])
+  @fs.write_text(
+    ext, "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n",
+  )
+  run_quiet("openssl", [
+    "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-set_serial", "1",
+    "-days", "1", "-extfile", ext, "-out", cert,
+  ])
+  ca
+}
+
+///|
+struct FixtureServer {
+  url : String
+  trust : @tls.TrustedRoot
+}
+
+///|
+async fn FixtureServer::request(
+  self : FixtureServer,
+  verb : @http.RequestMethod,
+  path : String,
+  body? : String,
+  content_type~ : String = "application/json",
+  token? : String,
+) -> String {
+  let headers : @http.Headers = { "Bitwarden-Client-Version": "2025.10.0" }
+  if body is Some(_) {
+    headers["Content-Type"] = content_type
+  }
+  if token is Some(value) {
+    headers["Authorization"] = "Bearer " + value
+  }
+  let trust = self.trust
+  @async.with_timeout(20000, () => {
+    let conn = @http.ClientConnection(self.url, headers~, trust~)
+    defer conn.close()
+    conn.request(verb, path)
+    if body is Some(data) {
+      conn.text.write(data)
+    }
+    let response = conn.end_request()
+    if response.code < 200 || response.code >= 300 {
+      fail("fixture \{path}: HTTP \{response.code}")
+    }
+    @utf8.decode(conn.read_all())
+  })
+}
+
+///|
+async fn start_vault(
+  group : @async.TaskGroup,
+  work : String,
+  docker : Bool,
+  ca : String?,
+) -> FixtureServer {
+  let settings = {
+    "SIGNUPS_ALLOWED": "true",
+    "WEB_VAULT_ENABLED": "false",
+    "I_REALLY_WANT_VOLATILE_STORAGE": "true",
+    "ROCKET_CLI_COLORS": "false",
+  }
+  if ca is Some(_) {
+    let directory = if docker { "/mbw-test" } else { work }
+    settings["ROCKET_TLS"] = "{certs=\"\{directory}/server.pem\",key=\"\{directory}/server.key\"}"
+  }
+  let scheme = if ca is Some(_) { "https" } else { "http" }
+  let host = if ca is Some(_) { "localhost" } else { "127.0.0.1" }
+  let port = if docker {
+    let name = "mbw-e2e-" + @hex.encode(@moonseed.bytes(8, @system.source))
+    let args = ["run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::80"]
+    if ca is Some(_) {
+      args.push_iter(["-v", "\{work}:/mbw-test:ro"].iter())
+    }
+    for key, value in settings {
+      args.push("-e")
+      args.push("\{key}=\{value}")
+    }
+    args.push("vaultwarden/server:1.37.5")
+    // Register cleanup before starting: a failed/timed out Docker client can still create the container.
+    cleanup_command(group, "docker", ["rm", "-f", name])
+    run_quiet("docker", args)
+    let binding = run("docker", ["port", name, "80/tcp"])
+    guard binding.split_once(":") is Some(("127.0.0.1", port)) else {
+      fail("Vaultwarden container did not bind to loopback")
+    }
+    port.to_owned()
+  } else {
+    let data = work + "/data"
+    let log = work + "/vaultwarden.log"
+    @fs.mkdir(data, permission=0o700)
+    settings["DATA_FOLDER"] = data
+    settings["HOME"] = work
+    settings["PATH"] = @env.get_env_var("PATH").unwrap_or("/usr/bin:/bin")
+    settings["ROCKET_ADDRESS"] = "127.0.0.1"
+    settings["ROCKET_PORT"] = "0"
+    let log_output = @process.redirect_to_file(log, permission=0o600)
+    let _ = @process.spawn(
+      group,
+      "vaultwarden",
+      [],
+      extra_env=settings,
+      inherit_env=false,
+      stdout=@process.Shared(log_output),
+      stderr=@process.Discard,
+      cwd=work,
+      no_wait=true,
+    )
+    let prefix = "Rocket has launched from \{scheme}://127.0.0.1:"
+    wait_for(
+      () => {
+        for line in @fs.read_text(log).split("\n") {
+          if line.split_once(prefix) is Some((_, suffix)) {
+            return Some(suffix.trim().to_owned())
+          }
+        }
+        None
+      },
+      "Vaultwarden listening on loopback",
+    )
+  }
+  let server : FixtureServer = {
+    url: "\{scheme}://\{host}:\{port}",
+    trust: match ca {
+      Some(path) => @tls.CustomPemFile(path)
+      None => @tls.SystemRoot
+    },
+  }
+  wait_for(
+    () => {
+      let _ = server.request(Get, "/alive")
+      Some(())
+    },
+    "Vaultwarden /alive",
+  )
+  server
+}
+
+///|
+fn sha256() -> &@spec.Hash {
+  @sha2.Hasher::new(kind=@sha2.Kind::Sha256)
+}
+
+///|
+fn enc(key : Bytes, plaintext : Bytes) -> String raise {
+  let iv = @moonseed.bytes(16, @system.source)
+  let cipher = @mode.Cbc::new(@aes.Cipher::new(key[:32]), iv)
+  let ciphertext = cipher.encrypt(@mode.pad(16, plaintext))
+  let tag = @hmac.mac(key[32:], iv + ciphertext, sha256)
+  "2.\{@base64.encode(iv)}|\{@base64.encode(ciphertext)}|\{@base64.encode(tag)}"
+}
+
+///|
+async fn register(
+  server : FixtureServer,
+  work : String,
+  keygen : String,
+) -> String {
+  let password = @utf8.encode(PASSWORD)
+  let master = @pbkdf2.key(
+    password,
+    @utf8.encode(EMAIL),
+    sha256,
+    rounds=ITERATIONS,
+    len=32,
+  )
+  let stretched = @hmac.mac(master, b"enc\x01", sha256) +
+    @hmac.mac(master, b"mac\x01", sha256)
+  let auth = @base64.encode(
+    @pbkdf2.key(master, password, sha256, rounds=1, len=32),
+  )
+  let user_key = @moonseed.bytes(64, @system.source)
+  let rsa = command("openssl", [
+    "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+  ])
+  assert_true(rsa.exit_code == 0)
+  let pkcs8 = command(
+    "openssl",
+    ["pkcs8", "-topk8", "-nocrypt", "-outform", "DER"],
+    input=rsa.stdout_binary(),
+  )
+  let public = command(
+    "openssl",
+    ["pkey", "-pubout", "-outform", "DER"],
+    input=rsa.stdout_binary(),
+  )
+  assert_true(pkcs8.exit_code == 0 && public.exit_code == 0)
+  let verification = server.request(
+    Post,
+    "/identity/accounts/register/send-verification-email",
+    body=({ "email": EMAIL } : Json).stringify(),
+  )
+  let verification_json = @json.parse(verification) catch {
+    _ => @json.to_json(verification.trim().to_owned())
+  }
+  let code = match verification_json {
+    String(code) => code
+    value => text(field(value, "token"))
+  }
+  let account : Json = {
+    "email": EMAIL,
+    "masterPasswordHash": auth,
+    "emailVerificationToken": code,
+    "key": enc(stretched, user_key),
+    "kdf": 0,
+    "kdfIterations": ITERATIONS,
+    "keys": {
+      "publicKey": @base64.encode(public.stdout_binary()),
+      "encryptedPrivateKey": enc(user_key, @mode.pad(16, pkcs8.stdout_binary())),
+    },
+  }
+  let _ = server.request(
+    Post,
+    "/identity/accounts/register/finish",
+    body=account.stringify(),
+  )
+  // Percent-encode the variable part; the base64 hash only needs +, / and = escaped.
+  let escaped = auth
+    .replace_all(old="+", new="%2B")
+    .replace_all(old="/", new="%2F")
+    .replace_all(old="=", new="%3D")
+  let form = "grant_type=password&scope=api%20offline_access&username=\{EMAIL}&password=\{escaped}&client_id=cli&deviceType=8&deviceIdentifier=mbw-e2e&deviceName=mbw"
+  let login = server.request(
+    Post,
+    "/identity/connect/token",
+    body=form,
+    content_type="application/x-www-form-urlencoded",
+  )
+  let token = text(field(@json.parse(login), "access_token"))
+  let profile = field(
+    @json.parse(server.request(Get, "/api/sync", token~)),
+    "profile",
+  )
+  let owner = text(field(profile, "id"))
+  let private_file = work + "/fixture_ssh_key"
+  let public_file = private_file + ".pub"
+  run_quiet(keygen, [
+    "-q", "-t", "ed25519", "-N", "", "-C", "vault-e2e", "-f", private_file,
+  ])
+  let encrypted_private = {
+    defer @fs.remove(private_file, allow_missing=true)
+    enc(user_key, @fs.read_binary(private_file))
+  }
+  let transcript = run(keygen, ["-lf", public_file])
+  guard transcript.split(" ").collect()[:] is [_, fp, ..] else {
+    fail("unexpected ssh-keygen fingerprint")
+  }
+  let item : Json = {
+    "type": 5,
+    "name": enc(user_key, b"mbw-e2e-ssh-key"),
+    "encryptedFor": owner,
+    "sshKey": {
+      "privateKey": encrypted_private,
+      "publicKey": enc(
+        user_key,
+        @utf8.encode(@fs.read_text(public_file).trim()),
+      ),
+      "keyFingerprint": enc(user_key, @utf8.encode(fp)),
+    },
+  }
+  let _ = server.request(Post, "/api/ciphers", body=item.stringify(), token~)
+  transcript
+}
+
+///|
+struct Options {
+  docker : Bool
+  tls : Bool
+  launchd : Bool
+  rbw : Bool
+  simulate : Bool
+  helper : String?
+}
+
+///|
+fn usage() -> Unit {
+  println(
+    "usage: moon run --target native host/vault_cli_e2e.mbtx -- [--docker] [--tls] [--launchd] [--rbw] [--simulate-touchid | --helper <path>]",
+  )
+}
+
+///|
+fn options(args : ArrayView[String]) -> Options raise {
+  let flags = Set([])
+  let mut helper = None
+  for left = args {
+    match left {
+      [] => break
+      ["--help", ..] => {
+        usage()
+        @env.exit(0)
+      }
+      [
+        "--docker"
+        | "--tls"
+        | "--launchd"
+        | "--rbw"
+        | "--simulate-touchid" as flag,
+        .. rest,
+      ] => {
+        flags.add(flag)
+        continue rest
+      }
+      ["--helper", path, .. rest] => {
+        helper = Some(path)
+        continue rest
+      }
+      _ => {
+        usage()
+        @env.exit(2)
+      }
+    }
+  }
+  let opts = {
+    docker: flags.contains("--docker"),
+    tls: flags.contains("--tls"),
+    launchd: flags.contains("--launchd"),
+    rbw: flags.contains("--rbw"),
+    simulate: flags.contains("--simulate-touchid"),
+    helper,
+  }
+  if opts.simulate && opts.helper is Some(_) {
+    fail("choose one Touch ID helper")
+  }
+  if opts.rbw && opts.tls {
+    fail("--rbw uses a loopback HTTP fixture; run the TLS check separately")
+  }
+  opts
+}
+
+///|
+struct Agent {
+  program : String
+  cli : String
+  config : String
+  ssh : String
+  control : String
+  environment : Map[String, String]
+}
+
+///|
+fn Agent::args(self : Agent) -> Array[String] {
+  [
+    "--config",
+    self.config,
+    "--ssh-socket",
+    self.ssh,
+    "--control-socket",
+    self.control,
+  ]
+}
+
+///|
+async fn Agent::write_config(self : Agent, url : String) -> Unit {
+  let cfg : Json = {
+    "base_url": url,
+    "email": EMAIL,
+    "socket_path": self.ssh,
+    "lock_timeout": 0,
+  }
+  @fs.write_text(self.config, cfg.stringify(), permission=0o600)
+}
+
+///|
+async fn Agent::cli(
+  self : Agent,
+  words : Array[String],
+  ok~ : Bool = true,
+  password? : String,
+) -> String {
+  let environment = if password is Some(value) {
+    let copy = self.environment.copy()
+    copy["MBW_PASSWORD"] = value
+    copy
+  } else {
+    self.environment
+  }
+  run(self.cli, words, environment~, ok~)
+}
+
+///|
+async fn Agent::with_direct(
+  self : Agent,
+  environment : Map[String, String],
+  check : async () -> Unit,
+) -> Unit {
+  @async.with_task_group(group => {
+    let proc = @process.spawn(
+      group,
+      self.program,
+      self.args(),
+      extra_env=environment,
+      inherit_env=false,
+      stdout=@process.Discard,
+      stderr=@process.Discard,
+      no_wait=true,
+    )
+    self.wait_locked()
+    check()
+    assert_true(self.cli(["stop-agent"]) == "agent stopped")
+    assert_true(@async.with_timeout(5000, () => proc.wait()) == 0)
+  })
+}
+
+///|
+async fn Agent::wait_locked(self : Agent) -> Unit {
+  wait_for(
+    () => {
+      guard @fs.exists(self.ssh) &&
+        @fs.exists(self.control) &&
+        self.cli(["status"]) == "locked" else {
+        return None
+      }
+      Some(())
+    },
+    "locked agent",
+  )
+}
+
+///|
+async fn Agent::assert_not_enrolled(self : Agent) -> Unit {
+  assert_true(
+    self.cli(["unlock", "--touchid"], ok=false).contains("not enrolled"),
+  )
+}
+
+///|
+async fn Agent::reject_tls(
+  self : Agent,
+  url : String,
+  env : Map[String, String],
+) -> Unit {
+  self.write_config(url)
+  self.with_direct(env, () => {
+    let result = self.cli(["unlock"], ok=false, password=PASSWORD)
+    assert_true(result.contains("prelogin failed"))
+  })
+}
+
+///|
+async fn launch_job(
+  group : @async.TaskGroup,
+  work : String,
+  agent : Agent,
+  trusted : Map[String, String],
+) -> String {
+  let template = "cmd/mbw-se-helper/assets/com.mbw.agent.plist"
+  let raw = run("/usr/bin/plutil", ["-convert", "json", "-o", "-", template])
+  guard @json.parse(raw) is Object(job) else {
+    fail("invalid launchd template")
+  }
+  let label = "com.mbw.test." + @hex.encode(@moonseed.bytes(8, @system.source))
+  let domain = "gui/" + run("id", ["-u"])
+  let target = "\{domain}/\{label}"
+  let environment : Map[String, String] = Map([])
+  for key in ["HOME", "MBW_CA_FILE", "MBW_SE_HELPER"] {
+    if trusted.get(key) is Some(value) {
+      environment[key] = value
+    }
+  }
+  job["Label"] = @json.to_json(label)
+  job["ProgramArguments"] = @json.to_json([agent.program] + agent.args())
+  job["EnvironmentVariables"] = @json.to_json(environment)
+  let json = work + "/launch.json"
+  let plist = work + "/launch.plist"
+  @fs.write_text(json, @json.to_json(job).stringify(), permission=0o600)
+  run_quiet("/usr/bin/plutil", ["-convert", "xml1", "-o", plist, json])
+  cleanup_command(group, "launchctl", ["bootout", target])
+  run_quiet("launchctl", ["bootstrap", domain, plist])
+  target
+}
+
+///|
+async fn launch_pid(target : String) -> String? {
+  let output = run("launchctl", ["print", target], timeout=900)
+  for line in output.split("\n") {
+    if line.trim().split_once("pid = ") is Some(("", pid)) {
+      return Some(pid.to_owned())
+    }
+  }
+  None
+}
+
+///|
+/// Build a standalone helper without a wrapper script or interpreter at runtime.
+async fn fixture_executable(work : String, name : String) -> String {
+  let source = "host/\{name}.mbtx"
+  let result = run("moon", [
+    "run",
+    "--target",
+    "native",
+    "--build-only",
+    "--target-dir",
+    work + "/helper-build",
+    source,
+  ])
+  guard field(@json.parse(result), "artifacts_path") is Array([String(path)]) else {
+    fail("missing helper build artifact")
+  }
+  path
+}
+
+///|
+async fn compare_rbw(
+  group : @async.TaskGroup,
+  work : String,
+  server : FixtureServer,
+) -> Unit {
+  let isolated : Map[String, String] = {
+    "HOME": work,
+    "PATH": @env.get_env_var("PATH").unwrap_or("/usr/bin:/bin"),
+    "RBW_PROFILE": "mbw-fixture-" +
+    @hex.encode(@moonseed.bytes(8, @system.source)),
+  }
+  for
+    (name, subdir) in [
+      ("XDG_CONFIG_HOME", "config"),
+      ("XDG_DATA_HOME", "data"),
+      ("XDG_CACHE_HOME", "cache"),
+      ("XDG_RUNTIME_DIR", "run"),
+    ] {
+    let path = work + "/rbw/" + subdir
+    @fs.mkdir(path, recursive=true, permission=0o700)
+    isolated[name] = path
+  }
+  let pinentry = fixture_executable(work, "rbw_pinentry")
+  for
+    (key, value) in [
+      ("base_url", server.url),
+      ("email", EMAIL),
+      ("pinentry", pinentry),
+    ] {
+    run_quiet("rbw", ["config", "set", key, value], environment=isolated)
+  }
+  cleanup_command(group, "rbw", ["stop-agent"], environment=isolated)
+  for action in ["login", "sync"] {
+    run_quiet("rbw", [action], environment=isolated, timeout=30000)
+  }
+  let expected = command(
+    "rbw",
+    ["get", "--raw", "mbw-e2e-ssh-key"],
+    environment=isolated,
+    timeout=10000,
+  )
+  if expected.exit_code != 0 {
+    fail("rbw could not read the fixture SSH item")
+  }
+  run_quiet("moon", ["build", "host/rbw_oracle", "--target", "native"])
+  let oracle = "./_build/native/debug/build/host/rbw_oracle/rbw_oracle.exe"
+  let environment = isolated.copy()
+  environment["MBW_PASSWORD"] = PASSWORD
+  println(
+    run(
+      oracle,
+      [server.url, EMAIL],
+      environment~,
+      input=expected.stdout_binary(),
+      timeout=30000,
+    ),
+  )
+}
+
+///|
+async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit {
+  let apple = @async.platform is MacOS
+  if !apple && (opts.launchd || opts.helper is Some(_)) {
+    fail("--launchd and --helper require macOS")
+  }
+  let keygen = host_tool("ssh-keygen")
+  let ca = if opts.tls { Some(certificates(work)) } else { None }
+  let server = start_vault(group, work, opts.docker, ca)
+  let transcript = register(server, work, keygen)
+  if opts.rbw {
+    compare_rbw(group, work, server)
+  }
+  let base = work + "/.config/mbw"
+  @fs.mkdir(base, recursive=true, permission=0o700)
+  let ssh = base + "/agent.sock"
+  let control = base + "/control.sock"
+  let config = base + "/config.json"
+  let environment = @env.get_env_vars()
+  for
+    key in [
+      "MBW_PASSWORD", "MBW_SE_HELPER", "MBW_CA_FILE", "SSL_CERT_FILE", "SSL_CERT_DIR",
+      "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_CONFIG",
+      "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+    ] {
+    environment.remove(key)
+  }
+  environment["HOME"] = work
+  environment["SSH_AUTH_SOCK"] = ssh
+  let cancel = if opts.simulate {
+    let helper = fixture_executable(work, "se_helper_fixture")
+    environment["MBW_SE_HELPER"] = helper
+    Some(helper + ".cancel")
+  } else {
+    if opts.helper is Some(path) {
+      environment["MBW_SE_HELPER"] = @fs.realpath(path)
+    }
+    None
+  }
+  let enroll = opts.simulate || opts.helper is Some(_)
+  let trusted = environment.copy()
+  if ca is Some(path) {
+    trusted["MBW_CA_FILE"] = path
+  }
+  let agent : Agent = {
+    program: @fs.realpath(BUILD + "/mbw-agent/mbw-agent.exe"),
+    cli: @fs.realpath(BUILD + "/mbw/mbw.exe"),
+    config,
+    ssh,
+    control,
+    environment,
+  }
+  if ca is Some(_) {
+    agent.reject_tls(server.url, environment)
+    println("HTTPS: untrusted test CA rejected")
+    let wrong_host = server.url.replace(
+      old="https://localhost:",
+      new="https://127.0.0.1:",
+    )
+    agent.reject_tls(wrong_host, trusted)
+    println("HTTPS: wrong hostname rejected, even with the trusted test CA")
+  }
+  agent.write_config(server.url)
+  let verify = async fn() {
+    verify_vault(agent, work, transcript, enroll, cancel)
+  }
+  if opts.launchd {
+    let job = launch_job(group, work, agent, trusted)
+    agent.wait_locked()
+    verify()
+    if enroll {
+      agent.unlock(enroll=true)
+    }
+    check_restart(agent, job, work)
+    run_quiet("launchctl", ["bootout", job])
+    run_quiet("launchctl", ["print", job], ok=false)
+    println(
+      "launchd: sockets 0600, KeepAlive restarted locked, bootout verified",
+    )
+  } else {
+    agent.with_direct(trusted, verify)
+  }
+  run_quiet(host_tool("ssh-add"), ["-l"], environment~, ok=false)
+  println(
+    "vault_e2e: PASS — \{if opts.tls { "HTTPS" } else { "HTTP" }} unlock, vault SSH signing/verification, lock refusal",
+  )
+}
+
+///|
+fn host_tool(tool : String) -> String {
+  if @async.platform is MacOS {
+    "/usr/bin/" + tool
+  } else {
+    tool
+  }
+}
+
+///|
+async fn Agent::unlock(self : Agent, enroll~ : Bool = false) -> Unit {
+  let unlock = if enroll { ["unlock", "--enroll-touchid"] } else { ["unlock"] }
+  assert_true(self.cli(unlock, password=PASSWORD).has_prefix("unlocked"))
+}
+
+///|
+async fn verify_vault(
+  agent : Agent,
+  work : String,
+  transcript : String,
+  enroll : Bool,
+  cancel : String?,
+) -> Unit {
+  let keygen = host_tool("ssh-keygen")
+  let ssh_add = host_tool("ssh-add")
+  let environment = agent.environment
+  let public_file = work + "/fixture_ssh_key.pub"
+  for path in [agent.ssh, agent.control] {
+    let arguments = if @async.platform is MacOS {
+      ["-f", "%Lp", path]
+    } else {
+      ["-c", "%a", path]
+    }
+    assert_true(run(host_tool("stat"), arguments) == "600")
+  }
+  run_quiet(ssh_add, ["-l"], environment~, ok=false)
+  agent.assert_not_enrolled()
+  assert_true(
+    agent
+    .cli(["unlock"], ok=false, password="wrong-test-password")
+    .has_prefix("ERROR unlock: login failed"),
+  )
+  agent.unlock(enroll~)
+  assert_true(agent.cli(["sync"]) == "synced")
+  guard transcript.split(" ").collect()[:] is [_, fingerprint, ..] else {
+    fail("missing fingerprint")
+  }
+  assert_true(agent.cli(["keys"]).contains(fingerprint))
+  assert_true(run(ssh_add, ["-l"], environment~) == transcript)
+  run_quiet(ssh_add, ["-T", public_file], environment~)
+  let public_key = @fs.read_text(public_file).trim().to_owned()
+  let allowed = work + "/allowed_signers"
+  let message = work + "/message"
+  @fs.write_text(allowed, "mbw-test \{public_key}\n")
+  let content = b"mbw vault CLI e2e\n"
+  @fs.write_binary(message, content)
+  run_quiet(
+    keygen,
+    ["-Y", "sign", "-f", public_file, "-n", "file", message],
+    environment~,
+  )
+  run_quiet(
+    keygen,
+    [
+      "-Y",
+      "verify",
+      "-f",
+      allowed,
+      "-I",
+      "mbw-test",
+      "-n",
+      "file",
+      "-s",
+      message + ".sig",
+    ],
+    input=content,
+  )
+  let repo = work + "/git-signing"
+  @fs.mkdir(repo)
+  let git = [
+    "-C",
+    repo,
+    "-c",
+    "user.name=mbw fixture",
+    "-c",
+    "user.email=fixture@example.com",
+    "-c",
+    "gpg.format=ssh",
+    "-c",
+    "gpg.ssh.program=\{keygen}",
+    "-c",
+    "user.signingkey=\{public_file}",
+    "-c",
+    "gpg.ssh.allowedSignersFile=\{allowed}",
+  ]
+  let git_env = environment.copy()
+  git_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+  git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+  for
+    action in [
+      ["init", "--quiet"],
+      ["commit", "-S", "--allow-empty", "-m", "mbw vault signing test"],
+      ["verify-commit", "HEAD"],
+    ] {
+    run_quiet("git", git + action, environment=git_env)
+  }
+  println("Git: vault-backed SSH commit signature verified locally")
+  assert_true(agent.cli(["lock"]) == "locked")
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  if enroll {
+    if cancel is Some(marker) {
+      @fs.write_text(marker, "")
+      assert_true(
+        agent
+        .cli(["unlock", "--touchid"], ok=false)
+        .contains("authentication failed"),
+      )
+      assert_true(agent.cli(["status"]) == "locked")
+      run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+      @fs.remove(marker)
+    }
+    assert_true(agent.cli(["unlock", "--touchid"]) == "unlocked")
+    assert_true(
+      agent.cli(["sync"], ok=false).contains("password unlock required"),
+    )
+    run_quiet(ssh_add, ["-T", public_file], environment~)
+    assert_true(agent.cli(["lock", "--forget-touchid"]) == "locked")
+    agent.assert_not_enrolled()
+    agent.unlock()
+    assert_true(agent.cli(["lock"]) == "locked")
+    agent.assert_not_enrolled()
+    println("Touch ID: offline signing and enrollment invalidation verified")
+  }
+}
+
+///|
+async fn check_restart(agent : Agent, job : String, work : String) -> Unit {
+  let first = wait_for(() => launch_pid(job), "launchd PID")
+  run_quiet("kill", ["-KILL", first])
+  wait_for(
+    () => {
+      guard launch_pid(job) is Some(pid) && pid != first else { return None }
+      Some(())
+    },
+    "KeepAlive restart",
+  )
+  agent.wait_locked()
+  agent.assert_not_enrolled()
+  run_quiet(
+    host_tool("ssh-add"),
+    ["-T", work + "/fixture_ssh_key.pub"],
+    environment=agent.environment,
+    ok=false,
+  )
+}
+
+///|
+async fn main {
+  let opts = options(@env.args()[1:])
+  let work = run("mktemp", ["-d", "/tmp/mbwe2e-XXXXXXXX"])
+  defer @fs.remove(work, recursive=true, allow_missing=true)
+  @async.with_task_group(group => check(group, work, opts))
+}

@@ -6,7 +6,6 @@ import {
   "mbw/mbw/src/bitwarden/vault",
   "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/runtime/policy",
-  "mbw/mbw/src/ssh/agent",
   "mbw/mbw/src/ssh/keys",
   "mbw/mbw/src/ssh/msg",
   "moonbitstack/mooncrypt/cipher/aes",
@@ -46,34 +45,14 @@ pub suberror TotpError {
 
 // Types and methods
 pub(all) struct AgentRuntime {
-  mut daemon : DaemonState
-  mut sync : @api.SyncData?
-  mut token : String?
-  mut encrypted_keys : Array[SealedSshKey]
-  mut session : SessionKeys?
-  mut store : @agent.AgentKeyStore
   config : @config.Config
+  policy : @policy.Policy
   mut running : Bool
-  mut unlocking : Bool
-  mut dev_mode : Bool
+  // private fields
 }
 pub fn AgentRuntime::check_timeout(Self) -> Unit
 pub fn AgentRuntime::lock(Self) -> Unit
 pub fn AgentRuntime::new(@config.Config) -> Self
-
-pub(all) struct DaemonState {
-  mut locked : Bool
-  mut vault_keys : @vault.VaultKeys?
-  mut unlocked_at : Int64
-  lock_timeout : Int32
-  policy : @policy.Policy
-  audit : @policy.AuditLog
-}
-pub fn DaemonState::check_timeout(Self) -> Bool
-pub fn DaemonState::lock(Self) -> Unit
-pub fn DaemonState::new(Int32) -> Self
-pub fn DaemonState::unlock(Self, @vault.VaultKeys) -> Unit
-pub fn DaemonState::unlock_dev(Self) -> Unit
 
 pub(all) struct LoadSshKeysResult {
   keys : Array[VaultKey]
