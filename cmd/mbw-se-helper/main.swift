@@ -19,9 +19,9 @@ func reportError(_ operation: String, _ error: Unmanaged<CFError>?) -> Int32 {
 
 let eciesAlgorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
 #if MBW_SE_TEST
-let baseKeyLabel = "mbw-user-key-wrap-test-\(getuid())"
+let baseKeyLabel = "mbw-ctk-test-\(getuid())"
 #else
-let baseKeyLabel = "mbw-user-key-wrap"
+let baseKeyLabel = "mbw-ctk"
 #endif
 let userKeySize = 64
 
@@ -31,65 +31,89 @@ func wipe(_ data: inout Data) {
     }
 }
 
-func createSEKey() -> SecKey? {
-    var error: Unmanaged<CFError>?
-    guard let ac = SecAccessControlCreateWithFlags(
-        kCFAllocatorDefault,
-        kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-        [.biometryCurrentSet, .privateKeyUsage],
-        &error
-    ) else {
-        _ = reportError("access-control", error)
-        return nil
-    }
+enum CTKError: Error {
+    case commandFailed
+    case invalidIdentity
+    case lookup(OSStatus)
+}
 
-    let attributes: [String: Any] = [
-        kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-        kSecAttrKeySizeInBits as String: 256,
-        kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-        kSecPrivateKeyAttrs as String: [
-            kSecAttrIsPermanent as String: true,
-            kSecAttrLabel as String: keyLabel,
-            kSecAttrAccessControl as String: ac,
-        ],
+func scAuth(_ args: [String], list: Bool = false) throws -> Data {
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: "/usr/sbin/sc_auth")
+    child.arguments = args
+    child.environment = ["LC_ALL": "C"]
+    child.standardInput = FileHandle.nullDevice
+    child.standardError = FileHandle.nullDevice
+    let output = Pipe()
+    child.standardOutput = list ? output : FileHandle.nullDevice
+    try child.run()
+    let timeout = DispatchWorkItem {
+        if child.isRunning { child.terminate() }
+    }
+    DispatchQueue.global().asyncAfter(deadline: .now() + (list ? 3 : 40), execute: timeout)
+    defer { timeout.cancel() }
+    let data = list ? output.fileHandleForReading.readDataToEndOfFile() : Data()
+    child.waitUntilExit()
+    guard child.terminationStatus == 0 else { throw CTKError.commandFailed }
+    return data
+}
+
+func identityHash() throws -> String? {
+    let data = try scAuth(["list-ctk-identities", "-t", "sha1", "-e", "hex"], list: true)
+    guard let text = String(data: data, encoding: .utf8) else { throw CTKError.invalidIdentity }
+    let rows = text.split(whereSeparator: \.isNewline).map { $0.split(whereSeparator: \.isWhitespace) }
+    let matches = rows.filter { $0.count > 3 && $0[3] == keyLabel }
+    if matches.isEmpty { return nil }
+    guard matches.count == 1, let row = matches.first, row[0] == "p-256-ne", row[2] == "bio",
+          row[1].utf8.count == 40,
+          row[1].utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+          rows.filter({ $0.count > 1 && $0[1].lowercased() == row[1].lowercased() }).count == 1 else {
+        throw CTKError.invalidIdentity
+    }
+    return String(row[1])
+}
+
+func loadIdentity(_ authentication: LAContext) throws -> SecIdentity? {
+    let query: [CFString: Any] = [
+        kSecClass: kSecClassIdentity,
+        kSecUseDataProtectionKeychain: true,
+        kSecMatchLimit: kSecMatchLimitAll,
+        kSecReturnRef: true,
+        kSecReturnAttributes: true,
+        kSecUseAuthenticationContext: authentication,
     ]
-
-    guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
-        _ = reportError("create-key", error)
-        return nil
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+        throw CTKError.lookup(status)
     }
+    let matches = items.filter {
+        $0[kSecAttrLabel as String] as? String == keyLabel &&
+        ($0[kSecAttrTokenID as String] as? String)?.hasPrefix("com.apple.ctkcard") == true
+    }
+    if matches.isEmpty { return nil }
+    guard matches.count == 1, let ref = matches[0][kSecValueRef as String],
+          CFGetTypeID(ref as CFTypeRef) == SecIdentityGetTypeID() else { throw CTKError.invalidIdentity }
+    return (ref as! SecIdentity)
+}
+
+func privateKey(_ authentication: LAContext) throws -> SecKey {
+    guard let identity = try loadIdentity(authentication) else { throw CTKError.invalidIdentity }
+    var key: SecKey?
+    let status = SecIdentityCopyPrivateKey(identity, &key)
+    guard status == errSecSuccess, let key else { throw CTKError.lookup(status) }
     return key
 }
 
-func keyQuery() -> [String: Any] {
-    [
-        kSecClass as String: kSecClassKey,
-        kSecAttrLabel as String: keyLabel,
-        kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
-        kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-        kSecUseDataProtectionKeychain as String: true,
-    ]
-}
-
-func loadSEKey(authentication: LAContext? = nil) -> (OSStatus, SecKey?) {
-    var query = keyQuery()
-    query[kSecReturnRef as String] = true
-    if let authentication {
-        query[kSecUseAuthenticationContext as String] = authentication
+func removeIdentity() throws {
+    if let hash = try identityHash() {
+        _ = try scAuth(["delete-ctk-identity", "-h", hash])
+        guard try identityHash() == nil else { throw CTKError.invalidIdentity }
     }
-
-    var result: AnyObject?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-    guard status == errSecSuccess else { return (status, nil) }
-    guard let result, CFGetTypeID(result) == SecKeyGetTypeID() else {
-        return (errSecDecode, nil)
-    }
-    return (status, (result as! SecKey))
-}
-
-func opReset() -> Int32 {
-    let status = SecItemDelete(keyQuery() as CFDictionary)
-    return status == errSecSuccess || status == errSecItemNotFound ? 0 : reportError("reset: \(status)")
+    let context = LAContext()
+    context.interactionNotAllowed = true
+    guard try loadIdentity(context) == nil else { throw CTKError.invalidIdentity }
 }
 
 func opWrap() -> Int32 {
@@ -98,12 +122,29 @@ func opWrap() -> Int32 {
     guard plaintext.count == userKeySize else {
         return reportError("wrap: expected 64 bytes on stdin")
     }
-    let (status, existing) = loadSEKey()
-    if status != errSecSuccess && status != errSecItemNotFound {
-        return reportError("wrap: Keychain lookup failed (\(status))")
+    let context = LAContext()
+    context.interactionNotAllowed = true
+    var rollback = false
+    defer {
+        if rollback {
+            do { try removeIdentity() }
+            catch { _ = reportError("wrap: could not remove newly created key; run reset") }
+        }
     }
-    guard let key = existing ?? createSEKey() else { return 1 }
-    guard let publicKey = SecKeyCopyPublicKey(key) else { return reportError("wrap: public key unavailable") }
+    let publicKey: SecKey
+    do {
+        guard try identityHash() == nil, try loadIdentity(context) == nil else {
+            return reportError("wrap: key already exists; reset first")
+        }
+        rollback = true
+        _ = try scAuth(["create-ctk-identity", "-l", keyLabel, "-k", "p-256-ne", "-t", "bio", "-N", "mbw SSH signing"])
+        guard try identityHash() != nil, let key = SecKeyCopyPublicKey(try privateKey(context)) else {
+            return reportError("wrap: created CTK key unavailable")
+        }
+        publicKey = key
+    } catch {
+        return reportError("wrap: could not create or load CTK key")
+    }
     var error: Unmanaged<CFError>?
     guard let sealed = SecKeyCreateEncryptedData(
         publicKey,
@@ -114,6 +155,7 @@ func opWrap() -> Int32 {
         return reportError("wrap", error)
     }
 
+    rollback = false
     print(sealed.base64EncodedString())
     return 0
 }
@@ -126,15 +168,18 @@ func opUnwrap(ciphertextB64: String) -> Int32 {
     let authentication = LAContext()
     authentication.localizedReason = "Unlock mbw SSH signing keys"
     authentication.localizedFallbackTitle = ""
+    authentication.touchIDAuthenticationAllowableReuseDuration = 0
     defer { authentication.invalidate() }
-    let (status, key) = loadSEKey(authentication: authentication)
-    guard let privateKey = key else {
-        return reportError("unwrap: SE key unavailable (\(status))")
+    let key: SecKey
+    do {
+        key = try privateKey(authentication)
+    } catch {
+        return reportError("unwrap: CTK key unavailable")
     }
 
     var error: Unmanaged<CFError>?
     guard var plaintext = SecKeyCreateDecryptedData(
-        privateKey,
+        key,
         eciesAlgorithm,
         ciphertext as CFData,
         &error
@@ -165,7 +210,9 @@ case baseCount + 1:
 default: exit(reportError("usage: mbw-se-helper wrap [scope] | unwrap <ciphertext> [scope] | reset [scope]"))
 }
 switch command {
-case "reset": exit(opReset())
+case "reset":
+    do { try removeIdentity() }
+    catch { exit(reportError("reset: could not remove CTK key")) }
 case "wrap": exit(opWrap())
 case "unwrap": exit(opUnwrap(ciphertextB64: args[1]))
 default: exit(reportError("invalid helper command"))

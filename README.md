@@ -30,7 +30,7 @@ If you created `~/.config/mbw` manually, make it private with `chmod 700 ~/.conf
 
 `mbw login` authenticates to the server without unlocking. `mbw sync` uses that login without prompting or unlocking a locked agent. `mbw lock` stops signing and decryption without discarding the in-memory server login; `mbw stop-agent` discards both. `mbw status` shows both states and the most recent sync.
 
-With the signed macOS helper, `mbw touchid setup` registers offline SSH signing; after restarting, the agent still starts locked. `mbw touchid remove` locks and deletes both the saved enrollment and its Secure Enclave key. Only encrypted SSH data and the wrapped key survive a restart, not passwords or server tokens. Offline signing cannot reflect a server-side deletion or access revocation until a successful online sync.
+With the macOS helper, `mbw touchid enable` registers this Mac online for offline SSH signing; after restarting, the agent still starts locked. `mbw touchid disable` locks and deletes both the saved enrollment and its Secure Enclave key. Re-enabling requires online registration again. Changing the Mac's enrolled fingerprints does not revoke an existing mbw registration. Only encrypted SSH data and the wrapped key survive a restart, not passwords or server tokens. Offline signing cannot reflect a server-side deletion or access revocation until a successful online sync.
 
 ## Build
 

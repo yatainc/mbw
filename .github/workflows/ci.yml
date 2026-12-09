@@ -40,7 +40,4 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           swiftc -warnings-as-errors -O -o /tmp/mbw-se-helper cmd/mbw-se-helper/main.swift
-          codesign --force --sign - --options runtime \
-            --entitlements cmd/mbw-se-helper/entitlements.plist /tmp/mbw-se-helper
-          codesign --verify --strict /tmp/mbw-se-helper
           nix develop -c moon run --target native host/validate_plist.mbtx

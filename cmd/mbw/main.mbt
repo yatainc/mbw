@@ -49,8 +49,8 @@ fn usage() -> Unit {
   println("  login           authenticate to the server without unlocking")
   println("  unlock          unlock the vault")
   println("  lock            lock the vault")
-  println("  touchid setup    register Touch ID on this Mac")
-  println("  touchid remove   remove the Touch ID registration")
+  println("  touchid enable   enable Touch ID unlock on this Mac (online registration)")
+  println("  touchid disable  lock and delete this Mac's Touch ID registration and key")
   println("  status          show agent and vault status")
   println("  list            list SSH key fingerprints (alias: keys)")
 
@@ -306,14 +306,14 @@ async fn cli_main() -> Int32 {
       }
     "touchid" =>
       match args {
-        ["touchid", "setup"] => password_command("TOUCHID_SETUP", "unlocked")
-        ["touchid", "remove"] => {
+        ["touchid", "enable"] => password_command("TOUCHID_SETUP", "unlocked")
+        ["touchid", "disable"] => {
           if !ensure_agent() {
             return fail_with("agent not running and auto-spawn failed")
           }
           control_command("TOUCHID_REMOVE", ok_msg="locked")
         }
-        _ => fail_with("usage: mbw touchid setup|remove")
+        _ => fail_with("usage: mbw touchid enable|disable")
       }
     "status" =>
       match send_control("STATUS") {

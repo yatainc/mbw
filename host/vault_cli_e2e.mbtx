@@ -835,6 +835,9 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   assert_true(agent.cli(["config", "show"]).contains("accept_interval_ms: 20"))
   ignore(agent.cli(["config", "set", "password", "not-a-setting"], ok=false))
   let verify = async fn() {
+    if opts.helper is Some(_) {
+      println("Approve Touch ID when asked to create the E2E test key.")
+    }
     verify_vault(agent, work, transcript, enroll)
   }
   if opts.launchd {
@@ -879,7 +882,7 @@ fn host_tool(tool : String) -> String {
 
 ///|
 async fn Agent::unlock(self : Agent, enroll~ : Bool = false) -> Unit {
-  let unlock = if enroll { ["touchid", "setup"] } else { ["unlock"] }
+  let unlock = if enroll { ["touchid", "enable"] } else { ["unlock"] }
   assert_true(self.cli(unlock, password=PASSWORD).has_prefix("unlocked"))
 }
 
@@ -1022,10 +1025,16 @@ async fn verify_retained_touchid(agent : Agent, work : String, cancel : String?)
   assert_true(marker.has_prefix("sha256:") && ciphers.length() == 1)
   if cancel is Some(marker) {
     @fs.write_text(marker, "")
-    assert_true(agent.interactive_unlock(ok=false).contains("authentication failed"))
-    assert_true(agent.cli(["status"]).has_prefix("locked"))
-    run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  } else {
+    println("Cancel the E2E Touch ID unlock prompt.")
+  }
+  assert_true(agent.interactive_unlock(ok=false).contains("authentication failed"))
+  assert_true(agent.cli(["status"]).has_prefix("locked"))
+  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  if cancel is Some(marker) {
     @fs.remove(marker)
+  } else {
+    println("Approve the next E2E Touch ID unlock prompt.")
   }
   assert_true(agent.interactive_unlock().contains("unlocked"))
   assert_true(agent.cli(["status"]).contains("SSH only"))
@@ -1037,7 +1046,7 @@ async fn verify_retained_touchid(agent : Agent, work : String, cancel : String?)
   assert_true(agent.cli(["status"]).contains("SSH only"))
   assert_true(agent.cli(["sync"]) == "synced")
   assert_true(!agent.cli(["status"]).contains("SSH only"))
-  assert_true(agent.cli(["touchid", "remove"]) == "locked")
+  assert_true(agent.cli(["touchid", "disable"]) == "locked")
   assert_true(!@fs.exists(agent.control + ".touchid"))
   agent.assert_not_enrolled()
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
@@ -1069,5 +1078,22 @@ async fn main {
   let opts = options(@env.args()[1:])
   let work = run("mktemp", ["-d", "/tmp/mbwe2e-XXXXXXXX"])
   defer @fs.remove(work, recursive=true, allow_missing=true)
-  @async.with_task_group(group => check(group, work, opts))
+  if opts.helper is Some(path) {
+    let helper = @fs.realpath(path)
+    let enrollment = @fs.realpath(work) + "/.config/mbw/control.sock.touchid"
+    let scope = @hex.encode(@sha2.hash(@utf8.encode(enrollment)))
+    println("If interrupted, run this test helper with `reset \{scope}`.")
+    try @async.with_task_group(group => check(group, work, opts)) catch {
+      failure => {
+        @async.protect_from_cancel(() => {
+          run_quiet(helper, ["reset", scope], timeout=65000) catch {
+            _ => println("CTK cleanup not verified; retry `reset \{scope}`.")
+          }
+        })
+        raise failure
+      }
+    }
+  } else {
+    @async.with_task_group(group => check(group, work, opts))
+  }
 }

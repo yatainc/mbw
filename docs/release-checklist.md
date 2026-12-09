@@ -24,28 +24,26 @@ Linux CI は同じ `.mbtx` を `--simulate-touchid --rbw` で実行する（`--d
 
 ## 2. Secure Enclave / Touch ID 実機
 
-ログイン中のGUIセッションでTouch IDを登録したMacと、Data Protection KeychainにアクセスできるApple署名IDを使用する。テスト用の鍵は本番用と別。ダミーデータは匿名パイプで往復し、ファイルやターミナルに出さない。
+Touch IDを登録済みのMacのGUIセッションで実行する。Command Line Toolsだけでビルドし、明示的なコード署名はせず出力をそのまま使う。Appleの開発者証明書とプロビジョニングは不要。テスト用の鍵は本番用と別。ダミーデータは匿名パイプで往復し、ファイルやターミナルに出さない。
 
 ```sh
 work=$(mktemp -d)
 helper="$work/mbw-se-helper"
 swiftc -warnings-as-errors -O -D MBW_SE_TEST -o "$helper" cmd/mbw-se-helper/main.swift
-codesign --force --sign '<Apple signing identity>' --identifier com.mbw.se-helper.test \
-  --options runtime --entitlements cmd/mbw-se-helper/entitlements.plist "$helper"
-codesign --verify --strict "$helper"
-nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- "$helper"
-nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
-  --docker --tls --launchd --helper "$helper"
-# 単体往復用のテスト鍵を削除する（E2E用の鍵は touchid remove が削除）
-"$helper" reset
+nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- "$helper" &&
+  nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
+    --docker --tls --launchd --helper "$helper" &&
+  rm -f "$helper" && rmdir "$work"
 ```
 
-- [ ] 1回目のTouch IDを承認するとバイト列が一致し、次のTouch IDをキャンセルすると平文が出ない。
-- [ ] `--helper` のE2Eで、テスト用の登録・launchdプロセス再起動・`mbw unlock` によるSSH署名・`mbw touchid remove` が通る。
-- [ ] Mac本体の再起動は別途確認する。再起動をまたいで残る専用のテストvault・設定ディレクトリ・署名済みテストヘルパーを使用する。`mbw touchid setup` で一度だけ登録し、Mac再起動後に `mbw status` が locked を示すこと、`mbw unlock` の承認だけで `git commit -S` と `git verify-commit HEAD` が通ることを確認する。
-- [ ] `mbw lock` の後で `mbw unlock` をキャンセルするとロックが維持され、SSH署名が拒否される。`mbw touchid remove` 後はMac再起動後も登録済みと表示されず、Touch IDだけでは署名できない。
-- [ ] 指紋セットを変更した専用テスト環境で古いラップの再解錠が失敗する。新しい登録は `mbw touchid setup` で作り直す。
-- [ ] `-34018` でKeychainアクセスが拒否された場合は、Apple署名ID・署名識別子・プロビジョニングを確認する。アドホック署名の構文検証は上記実機確認の代替ではない。
+テストが中断されて後片付けを確認できなかった場合は、表示されたスコープで `"$helper" reset <scope>` を実行してからバイナリを削除する。
+
+- [x] 追加署名なしのヘルパーで、鍵作成を承認し、最初の復号をキャンセルすると平文が出ない。次の復号を承認するとバイト列が一致し、テスト鍵の削除後は復号できない。
+- [x] `--helper` の実機E2Eで、テスト用の登録・launchdプロセス再起動・キャンセル時の署名拒否・`mbw unlock` によるGit署名・`mbw touchid disable` が通る。
+- [ ] Mac本体の再起動は別途確認する。再起動をまたいで残る専用のテストvault・設定ディレクトリ・テストヘルパーを使用する。`mbw touchid enable` で一度だけオンライン登録し、Mac再起動後に `mbw status` が locked を示すこと、`mbw unlock` の承認だけで `git commit -S` と `git verify-commit HEAD` が通ることを確認する。
+- [ ] `mbw lock` の後で `mbw unlock` をキャンセルするとロックが維持され、SSH署名が拒否される。`mbw touchid disable` 後はMac再起動後も登録済みと表示されず、Touch IDだけでは署名できない。
+
+指紋セット変更では登録は自動失効しない。失効には `mbw touchid disable` を使う。指紋変更を試す場合は他アプリの鍵に影響しうるため、隔離環境に限る。
 
 ## 3. ユーザーのLaunchAgentとGitHub Verified
 

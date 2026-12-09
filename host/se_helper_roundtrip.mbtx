@@ -4,13 +4,14 @@ import {
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
   "moonbitlang/core/env",
+  "moonbitlang/core/encoding/hex",
   "moonbitstack/moonseed@0.2.1",
   "moonbitstack/moonseed@0.2.1/system",
 }
 ----
 
 ///|
-/// Interactive check. Use a signed helper compiled with -D MBW_SE_TEST.
+/// Interactive check. Use a helper compiled with -D MBW_SE_TEST.
 async fn invoke(
   helper : String,
   args : Array[String],
@@ -42,6 +43,38 @@ async fn invoke(
 }
 
 ///|
+async fn verify(helper : String, scope : String, data : Bytes) -> Unit raise {
+  guard invoke(helper, ["wrap", scope], data[:63].to_owned()).exit_code != 0 &&
+    invoke(helper, ["wrap", scope], data + b"\x00").exit_code != 0 &&
+    invoke(helper, ["wrap", "unexpected-argv"], data).exit_code != 0 else {
+    fail("helper accepted invalid input")
+  }
+  println("Approve Touch ID to create the isolated test key.")
+  let wrapped = invoke(helper, ["wrap", scope], data)
+  guard wrapped.exit_code == 0 else { fail("Secure Enclave wrap failed") }
+  let ciphertext = wrapped.stdout_text().trim().to_owned()
+  guard !ciphertext.is_empty() else { fail("helper did not return ciphertext") }
+  println("Cancel the Touch ID prompt for the negative check.")
+  let cancelled = invoke(helper, ["unwrap", ciphertext, scope], b"")
+  guard cancelled.exit_code != 0 && cancelled.stdout_binary().is_empty() else {
+    fail("cancelled unwrap returned plaintext or succeeded")
+  }
+  println("Approve Touch ID for the positive check.")
+  let opened = invoke(helper, ["unwrap", ciphertext, scope], b"")
+  guard opened.exit_code == 0 && opened.stdout_binary() == data else {
+    fail("approved unwrap did not match the fixture")
+  }
+  println("Approve removal if prompted.")
+  guard invoke(helper, ["reset", scope], b"").exit_code == 0 else {
+    fail("could not remove the test key")
+  }
+  let removed = invoke(helper, ["unwrap", ciphertext, scope], b"")
+  guard removed.exit_code != 0 && removed.stdout_binary().is_empty() else {
+    fail("unwrap succeeded after key removal")
+  }
+}
+
+///|
 async fn main {
   guard @env.args()[:] is [_, helper] else {
     println(
@@ -50,22 +83,23 @@ async fn main {
     @env.exit(2)
   }
   let helper = @fs.realpath(helper)
-  let data = @moonseed.bytes(64, @system.source)
-  assert_true(invoke(helper, ["wrap"], data[:63].to_owned()).exit_code != 0)
-  assert_true(invoke(helper, ["wrap"], data + b"\x00").exit_code != 0)
-  assert_true(invoke(helper, ["wrap", "unexpected-argv"], data).exit_code != 0)
-  let wrapped = invoke(helper, ["wrap"], data)
-  if wrapped.exit_code != 0 {
-    println("Secure Enclave wrap failed (exit \{wrapped.exit_code})")
+  let scope = @hex.encode(@moonseed.bytes(32, @system.source))
+  println("If interrupted, run this helper with `reset \{scope}`.")
+  let passed = try {
+    verify(helper, scope, @moonseed.bytes(64, @system.source))
+    true
+  } catch {
+    err => {
+      println("Secure Enclave verification failed: \{err}")
+      false
+    }
+  }
+  let cleaned = @async.protect_from_cancel(() => {
+    invoke(helper, ["reset", scope], b"").exit_code == 0
+  })
+  guard passed && cleaned else {
+    if !cleaned { println("Cleanup not verified; retry `reset \{scope}`.") }
     @env.exit(1)
   }
-  let ciphertext = wrapped.stdout_text().trim().to_owned()
-  assert_true(!ciphertext.is_empty())
-  println("Approve the Touch ID prompt for the positive check.")
-  let opened = invoke(helper, ["unwrap", ciphertext], b"")
-  assert_true(opened.exit_code == 0 && opened.stdout_binary() == data)
-  println("Cancel the next Touch ID prompt for the negative check.")
-  let cancelled = invoke(helper, ["unwrap", ciphertext], b"")
-  assert_true(cancelled.exit_code != 0 && cancelled.stdout_binary().is_empty())
-  println("Secure Enclave test: matching plaintext and cancellation verified")
+  println("Secure Enclave test: approval, cancellation, and key removal verified")
 }
