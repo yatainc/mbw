@@ -58,7 +58,7 @@ fn usage() -> Unit {
   println("  keys            list SSH key fingerprints")
   println("  sync            re-sync vault from server")
   println("  stop-agent      stop the mbw-agent daemon")
-  println("  config          show current configuration")
+  println("  config show|set|unset  manage local settings")
   println("  preflight       verify setup (exit 0 = ready)")
   println("  version         show version")
   println("")
@@ -305,17 +305,7 @@ async fn cli_main() -> Int32 {
     }
     "sync" => control_command("SYNC", ok_msg="synced")
     "stop-agent" => control_command("STOP", ok_msg="agent stopped")
-    "config" =>
-      match load_config() {
-        Some(c) => {
-          println("base_url: \{c.base_url}")
-          println("email: \{c.email}")
-          println("socket: \{c.socket_path}")
-          println("lock_timeout: \{c.lock_timeout}s")
-          0
-        }
-        None => 1
-      }
+    "config" => config_command(args)
     "preflight" => {
       let running = agent_running()
       let cfg = load_config()

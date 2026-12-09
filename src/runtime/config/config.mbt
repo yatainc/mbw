@@ -1,9 +1,3 @@
-///| JSON configuration + password sources (P1.10). Mirrors the AGENTS.md
-
-///| spec: single JSON file, password via env (MBW_PASSWORD) (pinentry NOT
-
-///| implemented — bw's --passwordenv/--passwordfile pattern).
-
 ///|
 /// The mbw configuration.
 pub(all) struct Config {
@@ -47,64 +41,59 @@ pub fn parse_config(j : @json.Json) -> Config raise ConfigError {
     }
   }
   let base_url = get_str("base_url")
-  // H3 fix: http:// is only allowed for localhost (loopback).
-  // A non-local http URL means MITM can steal the auth hash.
   if !validate_scheme(base_url) {
     raise BadConfig(
-      "base_url must use https:// (http:// is only allowed for localhost/127.0.0.1/::1), got: \{base_url}",
+      "base_url must be an HTTPS URL (HTTP is only allowed for loopback)",
     )
   }
   {
     base_url,
     email: get_str("email"),
-    socket_path: get_str("socket_path"),
+    socket_path: match j {
+      Object(obj) =>
+        if obj.get("socket_path") is Some(String(path)) {
+          path
+        } else {
+          ""
+        }
+      _ => ""
+    },
     lock_timeout: get_int("lock_timeout", 3600),
     accept_interval_ms: get_int("accept_interval_ms", 20),
   }
 }
 
 ///|
-/// H3: Reject http:// unless the host is localhost, 127.0.0.1, or ::1.
 fn validate_scheme(url : String) -> Bool {
-  let b = @utf8.encode(url)
-  // https:// prefix check
-  let https_prefix = @utf8.encode("https://")
-  if b.length() >= https_prefix.length() {
-    let mut is_match = true
-    for i = 0; i < https_prefix.length(); i = i + 1 {
-      if b[i] != https_prefix[i] {
-        is_match = false
-      }
-    }
-    if is_match {
+  guard url.split_once("://") is Some((scheme, rest)) else { return false }
+  if rest.contains("?") ||
+    rest.contains("#") ||
+    rest.contains("\\") ||
+    rest.iter().any(c => c <= ' ' || c == '\u007f') {
+    return false
+  }
+  let authority = rest.split_once("/").map(parts => parts.0).unwrap_or(rest)
+  if authority.is_empty() || authority.contains("@") {
+    return false
+  }
+  if scheme == "https" {
+    return true
+  }
+  if scheme != "http" {
+    return false
+  }
+  for host in ["localhost", "127.0.0.1", "[::1]"] {
+    if authority == host {
       return true
     }
-  }
-  // http:// prefix check
-  let http_prefix = @utf8.encode("http://")
-  if b.length() >= http_prefix.length() {
-    let mut is_match = true
-    for i = 0; i < http_prefix.length(); i = i + 1 {
-      if b[i] != http_prefix[i] {
-        is_match = false
-      }
-    }
-    if is_match {
-      // extract the host (after "http://", up to : or /)
-      let mut host_end = http_prefix.length()
-      while host_end < b.length() && b[host_end] != b':' && b[host_end] != b'/' {
-        host_end = host_end + 1
-      }
-      let host : String = @utf8.decode(b[http_prefix.length():host_end]) catch {
-        _ => ""
-      }
-      return host == "localhost" ||
-        host == "127.0.0.1" ||
-        host == "::1" ||
-        host == "[::1]"
+    if authority.strip_prefix(host + ":") is Some(port) &&
+      !port.is_empty() &&
+      port.iter().all(c => c >= '0' && c <= '9') {
+      let n = @string.parse_uint(port) catch { _ => return false }
+      return n > 0 && n <= 65535U
     }
   }
-  false // not http or https
+  false
 }
 
 ///|
