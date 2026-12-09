@@ -58,9 +58,10 @@ async fn run_helper(args : Array[String], input? : Bytes) -> Bytes? {
 }
 
 ///|
-pub async fn se_wrap(plaintext : Bytes) -> String? {
+pub async fn se_wrap(plaintext : Bytes, scope? : String) -> String? {
+  let args = if scope is Some(id) { ["wrap", id] } else { ["wrap"] }
   guard plaintext.length() == 64 &&
-    run_helper(["wrap"], input=plaintext) is Some(bytes) else {
+    run_helper(args, input=plaintext) is Some(bytes) else {
     return None
   }
   let text = @utf8.decode(bytes) catch { _ => return None }
@@ -73,9 +74,19 @@ pub async fn se_wrap(plaintext : Bytes) -> String? {
 }
 
 ///|
-pub async fn se_unwrap(encrypted_b64 : String) -> Bytes? {
-  match run_helper(["unwrap", encrypted_b64]) {
+pub async fn se_unwrap(encrypted_b64 : String, scope? : String) -> Bytes? {
+  let args = if scope is Some(id) {
+    ["unwrap", encrypted_b64, id]
+  } else {
+    ["unwrap", encrypted_b64]
+  }
+  match run_helper(args) {
     Some(bytes) if bytes.length() == 64 => Some(bytes)
     _ => None
   }
+}
+
+///|
+pub async fn se_reset(scope : String) -> Bool {
+  run_helper(["reset", scope]) is Some(_)
 }

@@ -19,9 +19,9 @@ func reportError(_ operation: String, _ error: Unmanaged<CFError>?) -> Int32 {
 
 let eciesAlgorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
 #if MBW_SE_TEST
-let keyLabel = "mbw-user-key-wrap-test-\(getuid())"
+let baseKeyLabel = "mbw-user-key-wrap-test-\(getuid())"
 #else
-let keyLabel = "mbw-user-key-wrap"
+let baseKeyLabel = "mbw-user-key-wrap"
 #endif
 let userKeySize = 64
 
@@ -30,8 +30,6 @@ func wipe(_ data: inout Data) {
         if let address = buffer.baseAddress { _ = memset_s(address, buffer.count, 0, buffer.count) }
     }
 }
-
-// MARK: - SE Key Management
 
 func createSEKey() -> SecKey? {
     var error: Unmanaged<CFError>?
@@ -89,8 +87,6 @@ func loadSEKey(authentication: LAContext? = nil) -> (OSStatus, SecKey?) {
     return (status, (result as! SecKey))
 }
 
-// MARK: - Operations
-
 func opReset() -> Int32 {
     let status = SecItemDelete(keyQuery() as CFDictionary)
     return status == errSecSuccess || status == errSecItemNotFound ? 0 : reportError("reset: \(status)")
@@ -128,7 +124,7 @@ func opUnwrap(ciphertextB64: String) -> Int32 {
     }
 
     let authentication = LAContext()
-    authentication.localizedReason = "Unlock the mbw vault"
+    authentication.localizedReason = "Unlock mbw SSH signing keys"
     authentication.localizedFallbackTitle = ""
     defer { authentication.invalidate() }
     let (status, key) = loadSEKey(authentication: authentication)
@@ -136,7 +132,6 @@ func opUnwrap(ciphertextB64: String) -> Int32 {
         return reportError("unwrap: SE key unavailable (\(status))")
     }
 
-    // Decrypt with ECIES (triggers Touch ID)
     var error: Unmanaged<CFError>?
     guard var plaintext = SecKeyCreateDecryptedData(
         privateKey,
@@ -155,13 +150,23 @@ func opUnwrap(ciphertextB64: String) -> Int32 {
     return 0
 }
 
-// MARK: - Main
-
-let args = CommandLine.arguments
-switch Array(args.dropFirst()) {
-case ["reset"]: exit(opReset())
-case ["wrap"]: exit(opWrap())
-case _ where args.count == 3 && args[1] == "unwrap": exit(opUnwrap(ciphertextB64: args[2]))
-default:
-    exit(reportError("usage: mbw-se-helper wrap | unwrap <ciphertext> | reset"))
+let args = Array(CommandLine.arguments.dropFirst())
+let command = args.first ?? ""
+let baseCount = command == "unwrap" ? 2 : 1
+let keyLabel: String
+switch args.count {
+case baseCount: keyLabel = baseKeyLabel
+case baseCount + 1:
+    let scope = args[baseCount]
+    guard scope.utf8.count == 64,
+        scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+    else { exit(reportError("invalid key scope")) }
+    keyLabel = "\(baseKeyLabel)-\(scope)"
+default: exit(reportError("usage: mbw-se-helper wrap [scope] | unwrap <ciphertext> [scope] | reset [scope]"))
+}
+switch command {
+case "reset": exit(opReset())
+case "wrap": exit(opWrap())
+case "unwrap": exit(opUnwrap(ciphertextB64: args[1]))
+default: exit(reportError("invalid helper command"))
 }
