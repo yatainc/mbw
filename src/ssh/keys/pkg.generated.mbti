@@ -1,6 +1,10 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "mbw/mbw/src/ssh/keys"
 
+import {
+  "mbw/mbw/src/crypto/encstring",
+}
+
 // Values
 pub const FLAG_RSA_SHA2_256 : UInt32 = 2
 
@@ -11,6 +15,8 @@ pub const SIG_ED25519 : String = "ssh-ed25519"
 pub const SIG_RSA_SHA2_256 : String = "rsa-sha2-256"
 
 pub const SIG_RSA_SHA2_512 : String = "rsa-sha2-512"
+
+pub fn generate_vault_ed25519(Bytes, Bytes) -> (SshPublicKey, @encstring.EncString) raise
 
 pub fn parse_openssh_line(String) -> (SshPublicKey, String) raise KeyError
 
