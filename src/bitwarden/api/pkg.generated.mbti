@@ -84,11 +84,14 @@ pub(all) struct SyncCipherEntry {
   ssh_fingerprint : String?
 }
 
-#derive(@debug.Debug, @json.FromJson, @json.ToJson)
+#derive(@debug.Debug)
 pub(all) struct SyncData {
+  raw : @json.Json
   profile : SyncProfile
   cipher_entries : Array[SyncCipherEntry]
 }
+pub impl @json.FromJson for SyncData
+pub impl @json.ToJson for SyncData
 
 #derive(@debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct SyncProfile {

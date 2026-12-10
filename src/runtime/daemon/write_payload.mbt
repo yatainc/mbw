@@ -57,6 +57,7 @@ fn write_cipher_body(
   folder_id : String?,
   keys : @vault.VaultKeys,
   timestamp : String,
+  on_public~ : (@keys.SshPublicKey) -> Unit = _ => (),
 ) -> Json raise {
   guard req is Object(fields) else { fail("invalid write request") }
   let (body, key) = match existing {
@@ -91,6 +92,25 @@ fn write_cipher_body(
       match kind {
         Number(1, ..) => body["login"] = new_login(fields, keys.user_key)
         Number(2, ..) => body["secureNote"] = { "type": 0 }
+        Number(5, ..) => {
+          guard valid_write(req, false) && write_text(req, "op") == Some("add") else {
+            fail("invalid SSH key creation request")
+          }
+          let key = keys.user_key
+          let (public, encrypted) = @keys.generate_vault_ed25519(
+            key.enc_key,
+            key.mac_key,
+          )
+          on_public(public)
+          body["sshKey"] = {
+            "privateKey": Json::string(encrypted.serialize()),
+            "publicKey": write_encrypted(
+              public.to_line("").trim_end().to_owned(),
+              key,
+            ),
+            "keyFingerprint": write_encrypted(public.fingerprint(), key),
+          }
+        }
         _ => fail("unsupported cipher type")
       }
       (body, keys.user_key)
@@ -103,6 +123,7 @@ fn write_cipher_body(
     _ => fail("invalid notes")
   }
   match body.get("type") {
+    Some(Number(5, ..)) if existing is None => ()
     Some(Number(2, ..)) =>
       if fields.contains("password") {
         fail("secure notes do not have passwords")

@@ -56,6 +56,7 @@ fn signing_snapshot(snapshot : @api.SyncData) -> @api.SyncData {
       organizations: orgs,
     },
     cipher_entries: ciphers,
+    raw: Json::null(),
   }
 }
 

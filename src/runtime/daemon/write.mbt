@@ -15,6 +15,20 @@ fn valid_write(j : Json, resolve : Bool) -> Bool {
     return false
   }
   let op = write_text(j, "op")
+  // SSH keys are generated here, never imported. Allow metadata only, even
+  // when a disallowed field is empty or null.
+  if op == Some("add") && j is { "type": Number(5, ..), .. } {
+    return !resolve &&
+      fields
+      .iter()
+      .all(pair => {
+        match pair {
+          ("op" | "name" | "type", _) => true
+          ("folder", String(_)) | ("ignorecase", False) => true
+          _ => false
+        }
+      })
+  }
   for k, v in fields {
     let valid = match k {
       "op" | "name" | "folder" | "user" => v is String(_)
@@ -195,18 +209,20 @@ async fn control_write(
     "-",
     op,
     "auto",
-    if result == "ok" {
+    if !result.has_prefix("ERROR") {
       "ok"
     } else {
       "error"
     },
   )
-  guard result == "ok" else { return result }
+  if result.has_prefix("ERROR") {
+    return result
+  }
   // Acknowledged remote writes are never replayed to repair a local snapshot.
   guard current() && !control_sync(rt).has_prefix("ERROR") else {
     return "ERROR write: server accepted change; local vault needs sync (do not resend)"
   }
-  "ok"
+  result
 }
 
 ///|
@@ -249,13 +265,36 @@ async fn WriteSnapshot::submit(
       @api.trash_cipher(ep, token, target)
     } else {
       let stamp = @date.Moment::of_epoch(now_ms() / 1000L).to_iso_string()
-      let body = write_cipher_body(req, existing, owner, folder_id, keys, stamp)
+      let mut generated = None
+      let body = write_cipher_body(
+        req,
+        existing,
+        owner,
+        folder_id,
+        keys,
+        stamp,
+        on_public=pubkey => generated = Some(pubkey),
+      )
       attempted = true
-      let _ = if op == "add" {
-        @api.create_cipher(ep, token, body)
-      } else {
-        @api.update_cipher(ep, token, target, body)
+      if op == "add" {
+        let created = @api.create_cipher(ep, token, body)
+        guard write_text(created, "id") is Some(id) &&
+          id.length() == 36 &&
+          sel_uuid(id) is Some(_) else {
+          fail("invalid create response")
+        }
+        let receipt : Json = match generated {
+          None => { "id": id }
+          Some(key) =>
+            {
+              "id": id,
+              "publicKey": key.to_line("").trim_end().to_owned(),
+              "fingerprint": key.fingerprint(),
+            }
+        }
+        return receipt.stringify()
       }
+      ignore(@api.update_cipher(ep, token, target, body))
     }
     "ok"
   } catch {

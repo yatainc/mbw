@@ -74,6 +74,14 @@ test "sync: profile + one ssh key entry, mixed case" {
     "\"Folders\":[]}"
   let j = parse_ok(fixture)
   let data = parse_sync(j)
+  assert_true(
+    data.raw is { "ciphers": Array([_, _, _]), "folders": Array([]), .. },
+  )
+  let serialized = ToJson::to_json(data)
+  assert_false(serialized.stringify().contains("deleted one"))
+  let restored : SyncData = @json.from_json(serialized)
+  assert_true(restored.raw is Null)
+  assert_eq(restored.cipher_entries.length(), 1)
   assert_eq(data.profile.key, "2.p|q|r")
   assert_eq(data.profile.private_key, "2.s|t|u")
   assert_eq(data.profile.organizations.length(), 1)

@@ -5,8 +5,19 @@ async fn retire_signing_item(
   id : String,
 ) -> Bool {
   fn without_item(snapshot : @api.SyncData) -> @api.SyncData {
+    let raw : Json = match snapshot.raw {
+      { "ciphers": Array(items), "folders": folders, .. } =>
+        {
+          "ciphers": Json::array(
+            items.filter(item => sel_field(item, "id") != Json::string(id)),
+          ),
+          "folders": folders,
+        }
+      _ => Json::null()
+    }
     {
       ..snapshot,
+      raw,
       cipher_entries: snapshot.cipher_entries.filter(item => item.id != id),
     }
   }

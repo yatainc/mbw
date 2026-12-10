@@ -21,7 +21,7 @@ fn sel_enc(s : String) -> Json raise {
 }
 
 ///|
-test "rbw selector: exact before partial, strict unfiled before filed; user and folder filters" {
+test "exact title and explicit exact filters; no preference for unfiled items" {
   let k = sel_fixture_keys()
   let a : Json = {
     "id": "a",
@@ -40,10 +40,26 @@ test "rbw selector: exact before partial, strict unfiled before filed; user and 
     "folders": [{ "id": "f", "name": sel_enc("Work") }],
   }
   assert_eq(write_find_cipher({ "name": "git" }, raw, k), b)
-  assert_eq(write_find_cipher({ "name": "gitlab" }, raw, k), a)
+  for
+    query in (
+      [
+        { "name": "gitlab" },
+        { "name": "gitl" },
+        { "name": "gitlab", "user": "ali" },
+        { "name": "gitlab", "folder": "Wor" },
+      ] : Array[Json]) {
+    assert_true(
+      (Some(write_find_cipher(query, raw, k)) catch { _ => None }) is None,
+    )
+  }
   assert_eq(
     write_find_cipher(
-      { "name": "GITL", "user": "ALI", "folder": "WOR", "ignorecase": true },
+      {
+        "name": "GITLAB",
+        "user": "ALICE",
+        "folder": "WORK",
+        "ignorecase": true,
+      },
       raw,
       k,
     ),
@@ -51,10 +67,28 @@ test "rbw selector: exact before partial, strict unfiled before filed; user and 
   )
   assert_eq(write_find_folder("Work", raw, k), Some("f"))
   assert_eq(write_find_folder("work", raw, k), None)
+  assert_eq(
+    item_list_metadata(
+      {
+        "name": "ITL",
+        "user": "ALICE",
+        "folder": "WORK",
+        "category": "login",
+        "ignorecase": true,
+      },
+      raw,
+      k,
+    ),
+    Json::array([item_metadata(c, raw, k)]),
+  )
+  assert_eq(
+    item_list_metadata({ "name": "gitl" }, raw, k),
+    Json::array([item_metadata(a, raw, k), item_metadata(c, raw, k)]),
+  )
 }
 
 ///|
-test "rbw UUID hit bypasses filters and other unavailable keys; misses fall back to name" {
+test "UUID matches only a live ID satisfying every filter, without opening unrelated items" {
   let k = sel_fixture_keys()
   let uuid = "12345678-1234-1234-1234-1234567890ac"
   let needle : Json = {
@@ -72,7 +106,17 @@ test "rbw UUID hit bypasses filters and other unavailable keys; misses fall back
     "organizationId": "missing",
   }
   let raw : Json = { "Ciphers": [a, bad] }
-  assert_eq(write_find_cipher(needle, raw, k), a)
+  assert_true(
+    (Some(write_find_cipher(needle, raw, k)) catch { _ => None }) is None,
+  )
+  assert_eq(
+    write_find_cipher(
+      { "name": Json::string(uuid), "category": "login" },
+      raw,
+      k,
+    ),
+    a,
+  )
   let query : Json = { "name": "ångström", "ignorecase": true }
   assert_true(
     (Some(write_find_cipher(query, raw, k)) catch { _ => None }) is None,
@@ -80,13 +124,17 @@ test "rbw UUID hit bypasses filters and other unavailable keys; misses fall back
   assert_eq(write_find_cipher(query, { "ciphers": [a] }, k), a)
   let named : Json = { "id": "other", "name": sel_enc(uuid) }
   let trash : Json = { "id": Json::string(uuid), "deletedDate": "today" }
-  assert_eq(
-    write_find_cipher(
-      { "name": Json::string(uuid) },
-      { "ciphers": [named, trash] },
-      k,
-    ),
-    named,
+  assert_true(
+    (Some(
+      write_find_cipher(
+        { "name": Json::string(uuid) },
+        { "ciphers": [named, trash] },
+        k,
+      ),
+    ) catch {
+      _ => None
+    })
+    is None,
   )
 }
 
@@ -153,6 +201,83 @@ test "shared cipher uses its item key, its folder uses the personal key, and omi
       keys,
     ),
     cipher,
+  )
+}
+
+///|
+test "metadata includes every live type and whitelists fields" {
+  let k = sel_fixture_keys()
+  let ciphers = []
+  let expected = []
+  for
+    i, category in [
+      "login", "note", "card", "identity", "ssh-key", "bank-account", "drivers-license",
+      "passport", "unknown",
+    ] {
+    let id = Json::string(i.to_string())
+    ciphers.push(
+      (
+        {
+          "Type": Json::number((i + 1).to_double()),
+          "Id": id,
+          "Name": sel_enc("title"),
+          "Login": { "Username": sel_enc("alice"), "Password": "never read" },
+          "SshKey": { "PrivateKey": "never read" },
+          "Notes": "never read",
+        } : Json),
+    )
+    expected.push(
+      (
+        {
+          "id": id,
+          "category": Json::string(category),
+          "title": "title",
+          "folder": null,
+          "username": if i == 0 {
+            Json::string("alice")
+          } else {
+            Json::null()
+          },
+        } : Json),
+    )
+  }
+  ciphers.push(({ "DeletedDate": "yesterday" } : Json))
+  let raw : Json = { "Ciphers": Json::array(ciphers) }
+  assert_eq(item_list_metadata({}, raw, k), Json::array(expected))
+  assert_eq(
+    item_list_metadata({ "category": "card" }, raw, k),
+    Json::array([expected[2]]),
+  )
+  assert_eq(item_metadata(ciphers[4], raw, k), expected[4])
+}
+
+///|
+test "URI and URL-shaped title share the same ambiguity check; userless does not win" {
+  let k = sel_fixture_keys()
+  let title : Json = { "name": sel_enc("https://example.com/"), "id": "a" }
+  let uri : Json = {
+    "name": sel_enc("other"),
+    "id": "b",
+    "login": {
+      "username": sel_enc("alice"),
+      "uris": [{ "uri": sel_enc("example.com") }],
+    },
+  }
+  let req : Json = { "name": "https://example.com/" }
+  assert_eq(write_find_cipher(req, { "ciphers": [title] }, k), title)
+  assert_true(
+    (Some(write_find_cipher(req, { "ciphers": [title, uri] }, k)) catch {
+      _ => None
+    })
+    is None,
+  )
+  assert_eq(
+    write_find_cipher(
+      { "name": "https://example.com/", "user": "alice" },
+      { "ciphers": [title, uri] },
+      k,
+    ),
+    uri,
   )
 }
 

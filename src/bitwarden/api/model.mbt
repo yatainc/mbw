@@ -149,11 +149,39 @@ pub(all) struct SyncProfile {
 
 ///|
 /// The parts of the sync response mbw consumes.
-#derive(Debug, ToJson, FromJson)
+#derive(Debug)
 pub(all) struct SyncData {
+  raw : Json
   profile : SyncProfile
   /// All cipher entries (including SSH keys) for CLI access.
   cipher_entries : Array[SyncCipherEntry]
+}
+
+///|
+// Keep the v1 enrollment wire format. In particular, never serialize the online search index.
+#derive(ToJson, FromJson)
+priv struct StoredSnapshot {
+  profile : SyncProfile
+  cipher_entries : Array[SyncCipherEntry]
+}
+
+///|
+pub impl ToJson for SyncData with fn to_json(self) {
+  let stored : StoredSnapshot = {
+    profile: self.profile,
+    cipher_entries: self.cipher_entries,
+  }
+  ToJson::to_json(stored)
+}
+
+///|
+pub impl @json.FromJson for SyncData with fn from_json(value, path) {
+  let stored : StoredSnapshot = @json.from_json(value, path~)
+  {
+    profile: stored.profile,
+    cipher_entries: stored.cipher_entries,
+    raw: Json::null(),
+  }
 }
 
 ///|
@@ -272,5 +300,9 @@ pub fn parse_sync(j : Json) -> SyncData raise ApiError {
       ssh_fingerprint: ssh_fp,
     })
   }
-  { profile, cipher_entries, }
+  let raw : Json = {
+    "ciphers": Json::array(cipher_arr),
+    "folders": field(j, ["folders", "Folders"]).unwrap_or(Json::array([])),
+  }
+  { profile, cipher_entries, raw, }
 }

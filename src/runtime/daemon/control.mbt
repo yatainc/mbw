@@ -20,7 +20,6 @@ pub async fn handle_agent_control(
         "ok"
       }
     "TOUCHID_REMOVE" => control_remove_touchid(rt)
-    "LIST" => control_list(rt)
     "UNLOCK" => control_unlock(rt, rest, enroll=false)
     "TOUCHID_SETUP" => control_unlock(rt, rest, enroll=true)
     "TOUCHID_UNLOCK" => control_unlock_touchid(rt)
@@ -30,13 +29,8 @@ pub async fn handle_agent_control(
       } else {
         "no"
       }
-    "PASSWORD" | "USERNAME" | "NOTE" | "GET" | "TOTP" if rt.active
-      is Some(session) &&
-      session.ssh_only => "ERROR SSH-only unlock; run mbw login and mbw sync"
-    "PASSWORD" => control_get_field(rt, rest, "password")
-    "USERNAME" => control_get_field(rt, rest, "username")
-    "NOTE" => control_get_field(rt, rest, "note")
-    "GET" => control_get_item(rt, rest)
+    "ITEM_LIST" | "ITEM_GET" =>
+      control_item_read(rt, rest, list=cmd == "ITEM_LIST")
     "SYNC" if rt.writing => "ERROR sync: vault write in progress"
     "SYNC" => control_sync(rt)
     "WRITE" | "WRITE_RESOLVE" =>
@@ -48,7 +42,6 @@ pub async fn handle_agent_control(
       rt.running = false
       "ok"
     }
-    "TOTP" => control_totp(rt, rest)
     _ => "ERROR unknown command"
   }
 }
@@ -77,19 +70,6 @@ fn control_status(rt : AgentRuntime) -> String {
     "not enrolled"
   }
   "\{vault}; server: \{auth}; last sync: \{synced}; touchid: \{touchid}"
-}
-
-///|
-fn control_list(rt : AgentRuntime) -> String {
-  guard rt.active is Some(session) else { return "ERROR locked" }
-  let lines = session.ssh_keys.map(key => {
-    "\{key.public.fingerprint()} \{key.comment}"
-  })
-  if lines.is_empty() {
-    "no keys"
-  } else {
-    lines.join("\n") + "\n"
-  }
 }
 
 ///|
@@ -438,121 +418,6 @@ fn apply_sync(
 }
 
 ///|
-/// PASSWORD/USERNAME/NOTE: decrypt a field of a named item.
-fn control_get_field(
-  rt : AgentRuntime,
-  name : String,
-  field : String,
-) -> String {
-  // High-1 fix: policy check + audit before returning any secret
-  if !check_secret_access(rt, name, ReadSecret) {
-    return "ERROR policy denied: \{field} \{name}"
-  }
-  // M-R3-2: use shared guards + find_cipher
-  let (sync, vault_keys) = match unlocked_context(rt) {
-    Ok(v) => v
-    Err(msg) => return msg
-  }
-  let entry = match find_cipher(sync, vault_keys, name) {
-    Some(e) => e
-    None => return "ERROR item not found: \{name}"
-  }
-  let field_enc : String? = match field {
-    "password" => entry.login_password
-    "username" => entry.login_username
-    "note" => entry.note
-    _ => None
-  }
-  let value = decrypt_cipher_field(vault_keys, entry, field_enc)
-  match value {
-    Some(v) => {
-      audit_secret_result(rt, name, ReadSecret, "ok")
-      v
-    }
-    None => {
-      audit_secret_result(rt, name, ReadSecret, "field-not-found")
-      "ERROR field not found: \{field}"
-    }
-  }
-}
-
-///|
-/// GET: full item info (multi-line).
-fn control_get_item(rt : AgentRuntime, name : String) -> String {
-  // High-1 fix: policy check + audit before returning item details
-  if !check_secret_access(rt, name, ReadSecret) {
-    return "ERROR policy denied: get \{name}"
-  }
-  let (sync, vault_keys) = match unlocked_context(rt) {
-    Ok(v) => v
-    Err(msg) => return msg
-  }
-  let entry = match find_cipher(sync, vault_keys, name) {
-    Some(e) => e
-    None => return "ERROR item not found: \{name}"
-  }
-  // decrypt a field, "-" when absent/undecryptable
-  let dash = (field : String?) => {
-    match decrypt_cipher_field(vault_keys, entry, field) {
-      Some(v) => v
-      None => "-"
-    }
-  }
-  // the plain name falls back to the raw (encrypted) name
-  let name_line = match
-    decrypt_cipher_field(vault_keys, entry, Some(entry.name)) {
-    Some(p) => p
-    None => entry.name
-  }
-  let lines : Array[String] = [
-    "id: \{entry.id}",
-    "name: \{name_line}",
-    "type: \{entry.cipher_type}",
-  ]
-  if entry.cipher_type == 1 {
-    lines.push("username: \{dash(entry.login_username)}")
-    lines.push("password: \{dash(entry.login_password)}")
-  }
-  if entry.cipher_type == 5 {
-    lines.push("pubkey: \{dash(entry.ssh_public_key)}")
-  }
-  match decrypt_cipher_field(vault_keys, entry, entry.note) {
-    Some(note_text) => lines.push("note: \{note_text}")
-    None => ()
-  }
-  // R6-2: audit the result (GET was returning secrets without audit)
-  audit_secret_result(rt, name, ReadSecret, "ok")
-  lines.join("\n") + "\n"
-}
-
-///|
-/// Decrypt a cipher field using the vault keys.
-fn decrypt_cipher_field(
-  vault_keys : @vault.VaultKeys,
-  entry : @api.SyncCipherEntry,
-  field : String?,
-) -> String? {
-  let enc = match field {
-    Some(f) => f
-    None => return None
-  }
-  let keyset = @vault.keys_for_cipher(
-    vault_keys,
-    entry.organization_id,
-    entry.key,
-  ) catch {
-    _ => return None
-  }
-  let cs = @encstring.EncString::parse(enc) catch { _ => return None }
-  let plain = cs.decrypt_symmetric(keyset.enc_key, keyset.mac_key) catch {
-    _ => return None
-  }
-  Some(@utf8.decode(plain)) catch {
-    _ => None
-  }
-}
-
-///|
 fn endpoints_of(cfg : @config.Config) -> @api.Endpoints {
   let base = cfg.base_url
     .strip_suffix("/")
@@ -654,127 +519,4 @@ fn sign_with_policy_and_seal(
     }
   }
   @msg.Failure
-}
-
-///|
-/// TOTP: get the current TOTP code for a named item.
-fn control_totp(rt : AgentRuntime, name : String) -> String {
-  // High-1 fix: policy check + audit before returning TOTP code
-  if !check_secret_access(rt, name, Totp) {
-    return "ERROR policy denied: totp \{name}"
-  }
-  // M-R3-2: use shared guards + find_cipher
-  let (sync, vault_keys) = match unlocked_context(rt) {
-    Ok(v) => v
-    Err(msg) => return msg
-  }
-  let entry = match find_cipher(sync, vault_keys, name) {
-    Some(e) => e
-    None => return "ERROR item not found: \{name}"
-  }
-  // decrypt the TOTP secret
-  let totp_secret = decrypt_cipher_field(vault_keys, entry, entry.login_totp)
-  let secret_str = match totp_secret {
-    Some(s) => s
-    None => return "ERROR no TOTP secret for: \{name}"
-  }
-  // H-R3-3: parse as raw base32 or otpauth:// URI
-  let params = parse_totp_field(secret_str) catch {
-    _ => return "ERROR invalid TOTP secret"
-  }
-  // current unix time (seconds)
-  let now_ms = @env.now()
-  let now_s = now_ms / 1000UL
-  let code = totp_with_period(
-    params.secret,
-    now_s,
-    params.period,
-    digits=params.digits,
-  )
-  // R6-2: audit the result (TOTP was returning codes without audit)
-  audit_secret_result(rt, name, Totp, "ok")
-  code
-}
-
-///| M-R3-2: Find a cipher by name (decrypted or raw). Shared by
-
-///|
-/// PASSWORD/USERNAME/NOTE/GET/TOTP handlers.
-fn find_cipher(
-  sync : @api.SyncData,
-  vault_keys : @vault.VaultKeys,
-  name : String,
-) -> @api.SyncCipherEntry? {
-  for entry in sync.cipher_entries {
-    let plain_name = decrypt_cipher_field(vault_keys, entry, Some(entry.name))
-    let display_name = match plain_name {
-      Some(p) => p
-      None => entry.name
-    }
-    if display_name == name || entry.name == name {
-      return Some(entry)
-    }
-  }
-  None
-}
-
-///| M-R3-2: Common guard for field-access commands. Returns
-
-///|
-/// (sync, vault_keys) or an error message.
-fn unlocked_context(
-  rt : AgentRuntime,
-) -> Result[(@api.SyncData, @vault.VaultKeys), String] {
-  match rt.active {
-    None => Err("ERROR locked")
-    Some(session) => Ok((session.snapshot, session.vault_keys))
-  }
-}
-
-///| High-1 fix: policy check + audit for secret-field access.
-
-///| PASSWORD/USERNAME/NOTE/GET/TOTP all go through this before
-
-///|
-/// returning any decrypted secret to the caller.
-fn check_secret_access(
-  rt : AgentRuntime,
-  item_name : String,
-  op : @policy.Operation,
-) -> Bool {
-  // P0-3 (H-2): policy check only. Audit is recorded by the caller
-  // AFTER the operation result is known (prevents false "ok" records
-  // for failed reads).
-  let fp = "item:\{item_name}"
-  match rt.policy.check(fp, op) {
-    AutoApprove => true
-    RequireApproval(_) => {
-      // Policy denied — record this (denied IS the final result)
-      let op_string : String = match op {
-        ReadSecret => "read"
-        Totp => "totp"
-        _ => "unknown"
-      }
-      let _ = rt.audit.record(item_name, op_string, "pending", "denied")
-      false
-    }
-  }
-}
-
-///| P0-3: Record the final result of a secret access operation.
-
-///|
-/// Called by handlers after the operation completes (success or error).
-fn audit_secret_result(
-  rt : AgentRuntime,
-  item_name : String,
-  op : @policy.Operation,
-  result : String,
-) -> Unit {
-  let op_string : String = match op {
-    ReadSecret => "read"
-    Totp => "totp"
-    _ => "unknown"
-  }
-  let _ = rt.audit.record(item_name, op_string, "auto", result)
 }

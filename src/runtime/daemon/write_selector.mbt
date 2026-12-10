@@ -163,12 +163,146 @@ fn sel_key(item : Json, keys : @vault.VaultKeys) -> @vault.KeySet raise {
 }
 
 ///|
-priv struct SelCandidate {
-  item : Json
-  name : String
+priv struct SelMetadata {
+  id : String
+  title : String
+  category : String
+  folder : String?
+  username : String?
+}
+
+///|
+fn sel_metadata(
+  item : Json,
+  k : @vault.KeySet,
+  folders : Map[String, String],
+) -> SelMetadata raise {
+  let category = match sel_field(item, "type") {
+    Null | Number(1, ..) => "login"
+    Number(2, ..) => "note"
+    Number(3, ..) => "card"
+    Number(4, ..) => "identity"
+    Number(5, ..) => "ssh-key"
+    Number(6, ..) => "bank-account"
+    Number(7, ..) => "drivers-license"
+    Number(8, ..) => "passport"
+    _ => "unknown"
+  }
+  let folder = match sel_text(item, "folderId") {
+    Some(id) => {
+      guard folders.get(id) is Some(name) else { fail("unresolved folder") }
+      Some(name)
+    }
+    None => None
+  }
+  let username = if category == "login" {
+    sel_text(sel_field(item, "login"), "username").map(s => sel_plain(s, k))
+  } else {
+    None
+  }
+  {
+    id: sel_required(item, "id"),
+    title: sel_plain(sel_required(item, "name"), k),
+    category,
+    folder,
+    username,
+  }
+}
+
+///|
+fn SelMetadata::json(self : SelMetadata) -> Json {
+  fn text(value : String?) -> Json {
+    match value {
+      None => Json::null()
+      Some(s) => Json::string(s)
+    }
+  }
+  {
+    "id": Json::string(self.id),
+    "title": Json::string(self.title),
+    "category": Json::string(self.category),
+    "folder": text(self.folder),
+    "username": text(self.username),
+  }
+}
+
+///|
+fn item_metadata(
+  item : Json,
+  raw : Json,
+  keys : @vault.VaultKeys,
+) -> Json raise {
+  sel_metadata(item, sel_key(item, keys), sel_folders(raw, keys)).json()
+}
+
+///|
+priv struct SelFilter {
   user : String?
   folder : String?
-  uri_match : Bool
+  category : String?
+  ignorecase : Bool
+}
+
+///|
+fn sel_filter(req : Json) -> SelFilter raise {
+  let ignorecase = match sel_field(req, "ignorecase") {
+    Null | False => false
+    True => true
+    _ => fail("invalid ignorecase")
+  }
+  {
+    user: sel_text(req, "user"),
+    folder: sel_text(req, "folder"),
+    category: sel_text(req, "category"),
+    ignorecase,
+  }
+}
+
+///|
+fn SelFilter::norm(self : SelFilter, s : String) -> String {
+  if self.ignorecase {
+    @selucd.lower(s)
+  } else {
+    s
+  }
+}
+
+///|
+fn SelFilter::accepts(self : SelFilter, m : SelMetadata) -> Bool {
+  fn matches(field : String?, filter : String?) -> Bool {
+    match filter {
+      None => true
+      Some(term) => field is Some(v) && self.norm(v) == self.norm(term)
+    }
+  }
+  matches(m.username, self.user) &&
+  matches(m.folder, self.folder) &&
+  matches(Some(m.category), self.category)
+}
+
+///|
+fn item_list_metadata(
+  req : Json,
+  raw : Json,
+  keys : @vault.VaultKeys,
+) -> Json raise {
+  let f = sel_filter(req)
+  let name = sel_text(req, "name").map(s => f.norm(s))
+  let folders = sel_folders(raw, keys)
+  let rows = []
+  for item in sel_rows(raw, "ciphers") {
+    if sel_field(item, "deletedDate") != Json::null() {
+      continue
+    }
+    let m = sel_metadata(item, sel_key(item, keys), folders)
+    if name is Some(n) && !f.norm(m.title).contains(n) {
+      continue
+    }
+    if f.accepts(m) {
+      rows.push(m.json())
+    }
+  }
+  Json::array(rows)
 }
 
 ///|
@@ -178,108 +312,53 @@ fn write_find_cipher(
   keys : @vault.VaultKeys,
 ) -> Json raise {
   let needle = sel_required(req, "name")
-  let user = sel_text(req, "user")
-  let folder = sel_text(req, "folder")
-  let ignorecase = match sel_field(req, "ignorecase") {
-    Null => false
-    True => true
-    False => false
-    _ => fail("invalid ignorecase")
-  }
+  let f = sel_filter(req)
   let items = sel_rows(raw, "ciphers").filter(fn(item) {
     sel_field(item, "deletedDate") == Json::null()
   })
-  // A UUID hit bypasses filters and unrelated entries, but not its own key check.
+  // UUIDs never fall back to titles, including when the referenced item was trashed.
   if sel_uuid(needle) is Some(id) {
     let mut found = None
     for item in items {
       if sel_uuid(sel_required(item, "id")) == Some(id) {
         guard found is None else { fail("ambiguous cipher id") }
-        let _ = sel_plain(sel_required(item, "name"), sel_key(item, keys))
         found = Some(item)
       }
     }
-    if found is Some(item) {
-      return item
-    }
+    guard found is Some(item) else { fail("no matching cipher") }
+    let m = sel_metadata(item, sel_key(item, keys), sel_folders(raw, keys))
+    guard f.accepts(m) else { fail("no matching cipher") }
+    return item
   }
   let url = sel_url(needle)
   let folders = sel_folders(raw, keys)
-  // Never discard an unreadable entry: it might have won or tied this lookup.
-  let candidates : Array[SelCandidate] = []
+  let title = f.norm(needle)
+  let mut found = None
   for item in items {
     let k = sel_key(item, keys)
-    let login = match sel_field(item, "type") {
-      Null | Number(1, ..) => sel_field(item, "login")
-      _ => Json::null()
+    let m = sel_metadata(item, k, folders)
+    if !f.accepts(m) {
+      continue
     }
-    let folder_name = match sel_text(item, "folderId") {
-      Some(id) => {
-        guard folders.get(id) is Some(name) else { fail("unresolved folder") }
-        Some(name)
-      }
-      None => None
-    }
-    let mut uri_match = false
-    if url is Some(u) {
+    let mut matched = f.norm(m.title) == title
+    if !matched && m.category == "login" && url is Some(u) {
+      let login = sel_field(item, "login")
       for uri in sel_rows(login, "uris") {
         if sel_uri(
             sel_plain(sel_required(uri, "uri"), k),
             sel_field(uri, "match"),
             u,
           ) {
-          uri_match = true
+          matched = true
+          break
         }
       }
     }
-    candidates.push({
-      item,
-      name: sel_plain(sel_required(item, "name"), k),
-      user: sel_text(login, "username").map(s => sel_plain(s, k)),
-      folder: folder_name,
-      uri_match,
-    })
-  }
-  for exact in [true, false] {
-    fn matches(field : String, term : String) -> Bool {
-      let f = if ignorecase { @selucd.lower(field) } else { field }
-      let t = if ignorecase { @selucd.lower(term) } else { term }
-      if exact {
-        f == t
-      } else {
-        f.contains(t)
-      }
-    }
-    let all = candidates.filter(fn(c) {
-      (if url is Some(_) { c.uri_match } else { matches(c.name, needle) }) &&
-      (match user {
-        None => true
-        Some(u) => c.user is Some(v) && matches(v, u)
-      }) &&
-      (match folder {
-        None => true
-        Some(f) => c.folder is Some(v) && matches(v, f)
-      })
-    })
-    let strict_user = all.filter(c => user is Some(_) || c.user is None)
-    let strict_folder = all.filter(c => folder is Some(_) || c.folder is None)
-    let strict = strict_user.filter(c => folder is Some(_) || c.folder is None)
-    if strict is [c] {
-      return c.item
-    }
-    // Neither single-axis preference wins a tie against the other.
-    if strict_user is [c] && strict_folder.length() != 1 {
-      return c.item
-    }
-    if strict_folder is [c] && strict_user.length() != 1 {
-      return c.item
-    }
-    if all is [c] {
-      return c.item
-    }
-    if !exact && !all.is_empty() {
-      fail("ambiguous cipher")
+    if matched {
+      guard found is None else { fail("ambiguous cipher") }
+      found = Some(item)
     }
   }
-  fail("no matching cipher")
+  guard found is Some(item) else { fail("no matching cipher") }
+  item
 }

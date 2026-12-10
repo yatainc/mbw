@@ -19,6 +19,46 @@ fn payload_plain(value : Json, key : @vault.KeySet) -> Bytes raise {
 }
 
 ///|
+test "write: type 5 encrypts a fresh matching OpenSSH identity for the owner" {
+  let keys = payload_fixture_keys()
+  let mut previous = ""
+  for _ in 0..<2 {
+    let body = write_cipher_body(
+      { "op": "add", "type": 5, "name": "key" },
+      None,
+      "owner",
+      Some("folder"),
+      keys,
+      "now",
+    )
+    guard body
+      is {
+        "type": Number(5, ..),
+        "encryptedFor": String("owner"),
+        "folderId": String("folder"),
+        "sshKey": {
+          "privateKey": private_pem,
+          "publicKey": line,
+          "keyFingerprint": fp,
+          ..
+        },
+        ..
+      } else {
+      fail("wrong SSH item shape")
+    }
+    let key = keys.user_key
+    let pem = @utf8.decode(payload_plain(private_pem, key))
+    let public = @keys.parse_openssh_private(pem).public()
+    assert_true(
+      public.to_line("").trim_end() == @utf8.decode(payload_plain(line, key)),
+    )
+    assert_eq(public.fingerprint(), @utf8.decode(payload_plain(fp, key)))
+    assert_true(public.fingerprint() != previous)
+    previous = public.fingerprint()
+  }
+}
+
+///|
 test "write: personal login, note and folder use the account key" {
   let keys = payload_fixture_keys()
   let body = write_cipher_body(

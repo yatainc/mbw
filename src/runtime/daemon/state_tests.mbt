@@ -26,7 +26,11 @@ fn test_session(rt : AgentRuntime) -> VaultSession raise {
     private_key: encrypted_private.serialize(),
     organizations: [],
   }
-  let snapshot : @api.SyncData = { profile, cipher_entries: [], }
+  let snapshot : @api.SyncData = {
+    profile,
+    cipher_entries: [],
+    raw: Json::null(),
+  }
   let vault_keys = @vault.unlock_with_user_key(user_key, profile.private_key, [])
   let cache = { wrapped_user_key: "fixture ciphertext", snapshot, }
   guard prepare_session(snapshot, vault_keys, ssh_only=false)
@@ -44,7 +48,7 @@ fn test_session(rt : AgentRuntime) -> VaultSession raise {
 async test "daemon: initial state is locked" {
   let rt = test_runtime()
   assert_true(handle_agent_control(rt, "STATUS").has_prefix("locked"))
-  assert_eq(handle_agent_control(rt, "LIST"), "ERROR locked")
+  assert_eq(handle_agent_control(rt, "LIST"), "ERROR unknown command")
   assert_true(handle_agent_request(rt, b"\x0b") is @msg.Failure)
 }
 
@@ -55,7 +59,6 @@ async test "daemon: empty vault session is unlocked" {
   assert_true(
     handle_agent_control(rt, "STATUS").has_prefix("unlocked 0 keys 0 items"),
   )
-  assert_eq(handle_agent_control(rt, "LIST"), "no keys")
   assert_true(handle_agent_request(rt, b"\x0b") is @msg.IdentitiesAnswer([]))
 }
 
@@ -156,6 +159,7 @@ test "daemon: online SYNC refreshes the snapshot without replacing the seal key 
   let next : @api.SyncData = {
     profile: previous.snapshot.profile,
     cipher_entries: [],
+    raw: Json::null(),
   }
   assert_eq(apply_sync(rt, previous.snapshot, previous.sealing_key, next), "ok")
   guard rt.active is Some(current) else { fail("missing session after sync") }
