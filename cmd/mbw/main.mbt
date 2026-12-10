@@ -1,45 +1,5 @@
-///| mbw — CLI client for the mbw-agent daemon.
-
 ///|
-
-///| Subcommands:
-
-///|   unlock        unlock the vault (sends UNLOCK to agent)
-
-///|   lock          lock the vault
-
-///|   status        show agent + vault status
-
-///|   list          list SSH key fingerprints (alias: keys)
-
-///|   get <name>    show item info
-
-///|   password <n>  print the password
-
-///|   username <n>  print the username
-
-///|   note <n>      print the note
-
-///|   totp <n>      print the TOTP code
-
-///|   keys          list SSH key fingerprints
-
-///|   sync          re-sync from server
-
-///|   stop-agent    stop the daemon
-
-///|   config        show current config
-
-///|   preflight     verify setup
-
-///|   version       show version
-
-///|
-
-///| Communication: length-prefixed frames over the control socket.
-
-///|
-/// Fallback: if the agent is not running, one-shot mode (CI/dev).
+/// mbw — CLI client for the mbw-agent daemon.
 fn usage() -> Unit {
   println("mbw — Bitwarden headless SSH agent")
   println("")
@@ -56,19 +16,33 @@ fn usage() -> Unit {
     "  touchid disable  lock and delete this Mac's Touch ID registration and key",
   )
   println("  status          show agent and vault status")
-  println("  list            list SSH key fingerprints (alias: keys)")
-
-  println("  add <name> [user] [--folder F] [--uri U]...  add a login")
-  println("  add --note <name> [--folder F]               add a secure note")
-  println("  edit <name|URI|UUID> [user] [--folder F] [-i|--ignorecase]")
   println(
-    "  remove (rm)     same selectors as edit; --yes skips trash confirmation",
+    "  item list [--title TITLE] [--username U] [--folder F] [--category C] [-i]",
   )
-  println("  get <name>      show item details")
-  println("  password <name> print the item's password")
-  println("  username <name> print the item's username")
-  println("  note <name>     print the item's note")
-  println("  keys            list SSH key fingerprints")
+  println("  item get SELECTOR [--username U] [--folder F] [--category C] [-i]")
+  println(
+    "           [--fields username|public-key|password|note | --otp] [--reveal]",
+  )
+  println(
+    "    List/get return metadata JSON by default. Password and note require --reveal.",
+  )
+  println(
+    "  item create --category login|note|ssh-key --title TITLE [--folder F]",
+  )
+  println(
+    "    Login: [--username U] [--uri URI]...; note: hidden prompt or redirected stdin.",
+  )
+  println(
+    "  item edit SELECTOR [--username U] [--folder F] [-i] [--note TEXT|-]",
+  )
+  println("    --note - reads redirected stdin (UTF-8, max 65536 bytes).")
+  println(
+    "    --note TEXT exposes the note in shell history and process listings.",
+  )
+  println("  item delete SELECTOR [--username U] [--folder F] [-i] [--yes]")
+  println(
+    "    SELECTOR is a name, URI or UUID; -i ignores case; --yes skips trash confirmation.",
+  )
   println("  sync            re-sync vault from server")
   println("  stop-agent      stop the mbw-agent daemon")
   println("  config show|set|unset  manage local settings")
@@ -336,25 +310,12 @@ async fn cli_main() -> Int32 {
           1
         }
       }
-    // R6-7: exit 1 on error (consistent with other secret commands)
-    "list" | "keys" => control_command("LIST")
-    "get" => {
-      if args.length() < 2 {
-        println("usage: mbw get <name>")
-        return 1
+    "item" =>
+      match args.get(1) {
+        Some("list" | "get") => read_command(args)
+        Some("create" | "edit" | "delete") => write_command(args)
+        _ => fail_with("usage: mbw item list|get|create|edit|delete")
       }
-      // P0-2 (H-1/M-12): exit 1 on error
-      control_command("GET \{args[1]}")
-    }
-    "password" | "username" | "note" | "totp" => {
-      if args.length() < 2 {
-        println("usage: mbw \{cmd} <name>")
-        return 1
-      }
-      // P0-2 (H-1/M-12): exit 1 on error (locked, not found, denied)
-      control_command("\{cmd.to_upper()} \{args[1]}")
-    }
-    "add" | "edit" | "remove" | "rm" => write_command(args)
     "sync" => control_command("SYNC", ok_msg="synced")
     "stop-agent" => control_command("STOP", ok_msg="agent stopped")
     "config" => config_command(args)

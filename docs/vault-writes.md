@@ -1,6 +1,6 @@
 # Vault writes: design and verification
 
-The normative scope is in [AGENTS.md §2](../AGENTS.md). The interface is documented in the [README](../README.md#vault-writes).
+The normative scope is in [AGENTS.md §2](../AGENTS.md). The public commands are `item create`, `item edit`, and `item delete`; their input is not bw's encoded JSON. `--category ssh-key` generates a fresh Ed25519 key in the agent; only encrypted private material enters the HTTP request. Redirected input supplies a new secure note, or replaces only the note field of an existing note/login with `item edit ID --note -`. An explicit `--note TEXT` is opt-in argv disclosure. See the [README](../README.md#vault-items).
 
 ## Reference behavior
 

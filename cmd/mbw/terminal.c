@@ -17,6 +17,10 @@ static int open_terminal(void) {
     return fd;
 }
 
+int32_t mbw_stdin_is_tty(void) {
+    return isatty(STDIN_FILENO) != 0;
+}
+
 int32_t mbw_has_terminal(void) {
     int fd = open_terminal();
     if (fd < 0) return 0;
@@ -110,6 +114,19 @@ done:
     }
     close(fd);
     return interrupted ? -1 : len;
+}
+
+// Stop as soon as capacity is reached, even if the input never reaches EOF.
+int32_t mbw_read_note_stdin(uint8_t* out, int32_t capacity) {
+    int32_t used = 0;
+    while (used < capacity) {
+        ssize_t n = read(STDIN_FILENO, out + used, (size_t)(capacity - used));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (!n) break;
+        used += (int32_t)n;
+    }
+    return used;
 }
 
 int32_t mbw_read_password(uint8_t* out, int32_t capacity) {

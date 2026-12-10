@@ -1069,18 +1069,16 @@ async fn verify_vault(
     .contains("logged in"),
   )
   assert_true(agent.cli(["status"]).has_prefix("locked; server: logged in"))
-  agent.reject_write(vault)
+  agent.reject_write(vault, "vault locked")
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   assert_true(agent.cli(["sync"]) == "synced")
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   agent.unlock(enroll~)
   assert_true(agent.cli(["sync"]) == "synced")
   verify_writes(agent, vault)
+  verify_stdin_note(agent, vault)
+  verify_generated_keys(agent, vault, work)
   let transcript = vault.transcript
-  guard transcript.split(" ").collect()[:] is [_, fingerprint, ..] else {
-    fail("missing fingerprint")
-  }
-  assert_true(agent.cli(["keys"]).contains(fingerprint))
   assert_true(run(ssh_add, ["-l"], environment~) == transcript)
   run_quiet(ssh_add, ["-T", public_file], environment~)
   let public_key = @fs.read_text(public_file).trim().to_owned()
@@ -1111,7 +1109,8 @@ async fn verify_vault(
     input=content,
   )
   assert_true(
-    agent.cli(["note", "mbw-e2e-note"]) == "fixture line 1\n\nfixture line 3",
+    agent.cli(["item", "get", "mbw-e2e-note", "--fields", "note", "--reveal"]) ==
+    "fixture line 1\n\nfixture line 3",
   )
   verify_git_signature(work, environment)
   assert_true(agent.cli(["lock"]) == "locked")
@@ -1127,13 +1126,22 @@ async fn verify_vault(
 }
 
 ///|
-async fn Agent::reject_write(self : Agent, vault : FixtureVault) -> Unit {
+async fn Agent::reject_write(
+  self : Agent,
+  vault : FixtureVault,
+  reason : String,
+) -> Unit {
   let before = vault.cipher(vault.login_id)
   let count = vault.ciphers().length()
-  ignore(self.cli(["remove", vault.login_id, "--yes"], ok=false))
+  ignore(self.cli(["item", "delete", vault.login_id, "--yes"], ok=false))
+  let refused = self.cli(
+    ["item", "create", "--category", "ssh-key", "--title", "forbidden key"],
+    ok=false,
+  )
+  assert_true(refused.contains("ERROR write: " + reason))
   ignore(
     self.prompt(
-      ["add", "forbidden fixture", "--note"],
+      ["item", "create", "--category", "note", "--title", "forbidden fixture"],
       [(NOTES_PROMPT, "fixture forbidden text\n.")],
       ok=false,
     ),
@@ -1144,7 +1152,7 @@ async fn Agent::reject_write(self : Agent, vault : FixtureVault) -> Unit {
 }
 
 ///|
-fn plain(key : Bytes, value : Json) -> Bytes raise {
+fn authenticated(key : Bytes, value : Json) -> (Bytes, Bytes) raise {
   guard value is String(s) &&
     s.strip_prefix("2.") is Some(body) &&
     body.split("|").collect()[:] is [iv64, data64, tag64] else {
@@ -1153,6 +1161,13 @@ fn plain(key : Bytes, value : Json) -> Bytes raise {
   let iv = @base64.decode(iv64)
   let data = @base64.decode(data64)
   assert_true(@hmac.mac(key[32:], iv + data, sha256) == @base64.decode(tag64))
+  assert_true(iv.length() == 16 && data.length() > 0 && data.length() % 16 == 0)
+  (iv, data)
+}
+
+///|
+fn plain(key : Bytes, value : Json) -> Bytes raise {
+  let (iv, data) = authenticated(key, value)
   @mode.unpad(16, @mode.Cbc::new(@aes.Cipher::new(key[:32]), iv).decrypt(data))
 }
 
@@ -1190,12 +1205,107 @@ const NOTES_PROMPT = "double a leading .):"
 const CHOICE = "(default keep): "
 
 ///|
+async fn verify_item_queries(
+  agent : Agent,
+  vault : FixtureVault,
+  added_id : String,
+) -> Unit {
+  let title = "fixture login"
+  let by_title = ["item", "list", "--title", title]
+  let first : Json = {
+    "id": vault.login_id,
+    "title": title,
+    "category": "login",
+    "folder": "fixture folder",
+    "username": "first user",
+  }
+  let second : Json = {
+    "id": added_id,
+    "title": title,
+    "category": "login",
+    "folder": "fixture folder",
+    "username": "second user",
+  }
+  let candidates = @json.parse(agent.cli(by_title))
+  assert_true(
+    candidates == Json::array([first, second]) ||
+    candidates == Json::array([second, first]),
+  )
+  assert_true(
+    @json.parse(
+      agent.cli(
+        by_title +
+        [
+          "--category", "login", "--folder", "fixture folder", "--username", "second user",
+        ],
+      ),
+    ) ==
+    Json::array([second]),
+  )
+  for
+    filter in [
+      ["--category", "note"],
+      ["--folder", "absent"],
+      ["--username", "absent"],
+    ] {
+    assert_true(@json.parse(agent.cli(by_title + filter)) == Json::array([]))
+  }
+  for selector in [added_id, "https://two.invalid/"] {
+    assert_true(@json.parse(agent.cli(["item", "get", selector])) == second)
+  }
+  let get = [
+    "item", "get", title, "--username", "second user", "--folder", "fixture folder",
+  ]
+  assert_true(agent.cli(get + ["--fields", "username"]) == "second user")
+  let otp = agent.cli(["item", "get", vault.login_id, "--otp"])
+  assert_true(otp.length() == 6)
+  for c in otp {
+    assert_true(c is ('0'..<='9'))
+  }
+  for
+    words in [
+      get + ["--fields", "note"],
+      get + ["--fields", "password"],
+      ["item", "get", title],
+      ["password", added_id],
+      ["get", added_id],
+      ["note", added_id],
+      ["username", added_id],
+    ] {
+    let result = command(agent.cli, words, environment=agent.environment)
+    assert_true(result.exit_code != 0)
+    let output = result.stdout_text() + result.stderr_text()
+    assert_true(
+      !output.contains("fixture login note") &&
+      !output.contains("fixture added password"),
+    )
+  }
+  // A third, unfiled candidate must not silently win over the two filed ones.
+  let receipt = @json.parse(
+    agent.cli(["item", "create", "--category", "note", "--title", title]),
+  )
+  let id = text(field(receipt, "id"))
+  let before = vault.cipher(id)
+  for
+    words in [
+      ["get", title],
+      ["edit", title, "--note", "ambiguous"],
+      ["delete", title, "--yes"],
+    ] {
+    ignore(agent.cli(["item"] + words, ok=false))
+  }
+  assert_true(vault.cipher(id) == before)
+  ignore(agent.cli(["item", "delete", id, "--yes"]))
+}
+
+///|
 async fn verify_writes(agent : Agent, vault : FixtureVault) -> Unit {
   let before = vault.ciphers()
   let seeded = vault.cipher(vault.login_id)
   let args = [
-    "add", "fixture login", "second user", "--folder", "fixture folder", "--uri",
-    "https://one.invalid/", "--uri", "https://two.invalid/",
+    "item", "create", "--category", "login", "--title", "fixture login", "--username",
+    "second user", "--folder", "fixture folder", "--uri", "https://one.invalid/",
+    "--uri", "https://two.invalid/",
   ]
   run_quiet(
     agent.cli,
@@ -1243,7 +1353,8 @@ async fn verify_writes(agent : Agent, vault : FixtureVault) -> Unit {
     assert_true(plain(key, value) == expected)
   }
   assert_true(agent.cli(["sync"]) == "synced")
-  ignore(agent.cli(["remove", "fixture login", "--yes"], ok=false))
+  verify_item_queries(agent, vault, added_id)
+  ignore(agent.cli(["item", "delete", "fixture login", "--yes"], ok=false))
   assert_true(
     vault.cipher(added_id) == added && vault.cipher(vault.login_id) == seeded,
   )
@@ -1251,7 +1362,8 @@ async fn verify_writes(agent : Agent, vault : FixtureVault) -> Unit {
   ignore(
     agent.prompt(
       [
-        "edit", "FIXTURE LOGIN", "FIRST USER", "--folder", "FIXTURE FOLDER", "-i",
+        "item", "edit", "FIXTURE LOGIN", "--username", "FIRST USER", "--folder",
+        "FIXTURE FOLDER", "-i",
       ],
       [
         (CHOICE, "r"),
@@ -1280,20 +1392,51 @@ async fn verify_writes(agent : Agent, vault : FixtureVault) -> Unit {
     !date.is_empty() && plain(key, previous) == b"fixture old password",
   )
   assert_true(vault.cipher(added_id) == added)
-  ignore(agent.cli(["remove", "https://two.invalid/", "--yes"]))
+  let login_edit = ["item", "edit", added_id]
+  let revised = @utf8.encode("ログイン用\n.\r\n")
+  run_quiet(
+    agent.cli,
+    login_edit,
+    input=revised,
+    environment=agent.environment,
+    ok=false,
+  )
+  ignore(agent.cli(login_edit + ["fixture positional note"], ok=false))
+  ignore(
+    agent.cli(login_edit + ["--password", "fixture forbidden argv"], ok=false),
+  )
+  assert_true(vault.cipher(added_id) == added)
+  run_quiet(
+    agent.cli,
+    login_edit + ["--note", "-"],
+    input=revised,
+    environment=agent.environment,
+  )
+  let with_note = vault.cipher(added_id)
+  assert_true(
+    plain(vault.item_key(with_note), field(with_note, "notes")) == revised,
+  )
+  assert_true(field(with_note, "login") == field(added, "login"))
+  ignore(agent.cli(["item", "delete", "https://two.invalid/", "--yes"]))
   assert_true(field(vault.cipher(added_id), "deletedDate") is String(_))
   assert_true(agent.cli(["sync"]) == "synced")
   assert_true(
-    agent.cli(["password", "fixture login"]) == "fixture rotated password",
+    agent.cli([
+      "item", "get", "fixture login", "--fields", "password", "--reveal",
+    ]) ==
+    "fixture rotated password",
   )
 
   let before = vault.ciphers()
   let note = "fixture writable note"
   let long_line = "fixture line one".repeat(64)
   ignore(
-    agent.prompt(["add", note, "--note", "--folder", "new fixture folder"], [
-      (NOTES_PROMPT, long_line + "\n\nfixture line three\n."),
-    ]),
+    agent.prompt(
+      [
+        "item", "create", "--category", "note", "--title", note, "--folder", "new fixture folder",
+      ],
+      [(NOTES_PROMPT, long_line + "\n\nfixture line three\n.")],
+    ),
   )
   let added = vault.only_new(before)
   guard added
@@ -1308,29 +1451,193 @@ async fn verify_writes(agent : Agent, vault : FixtureVault) -> Unit {
   }
   assert_true(!folder.is_empty() && folder != vault.folder_id)
   assert_true(agent.cli(["sync"]) == "synced")
-  assert_true(agent.cli(["note", note]) == long_line + "\n\nfixture line three")
+  assert_true(
+    agent.cli(["item", "get", note, "--fields", "note", "--reveal"]) ==
+    long_line + "\n\nfixture line three",
+  )
   // The first CLI has resolved the ID and revision. A second CLI edits the
   // same item while confirmation is pending; the stale removal must fail.
-  ignore(
-    agent.prompt(["remove", id], [("Type yes: ", "yes")], ok=false, before_first_answer=() => {
+  let refusal = agent.prompt(
+    ["item", "delete", id],
+    [("Type yes: ", "yes")],
+    ok=false,
+    before_first_answer=() => {
       ignore(
-        agent.prompt(["edit", note, "--folder", "new fixture folder"], [
-          (CHOICE, "r"),
-          (NOTES_PROMPT, "fixture revised note\n."),
+        agent.cli([
+          "item", "edit", note, "--folder", "new fixture folder", "--note", "fixture revised note",
         ]),
       )
-    }),
+    },
   )
+  assert_true(refusal.contains("selected item changed"))
   assert_true(agent.cli(["sync"]) == "synced")
-  assert_true(agent.cli(["note", note]) == "fixture revised note")
-  ignore(agent.cli(["remove", id], ok=false))
+  assert_true(
+    agent.cli(["item", "get", note, "--fields", "note", "--reveal"]) ==
+    "fixture revised note",
+  )
+  ignore(agent.cli(["item", "delete", id], ok=false))
   assert_true(field(vault.cipher(id), "deletedDate") is Null)
-  ignore(agent.cli(["remove", id, "--yes"]))
+  ignore(agent.cli(["item", "delete", id, "--yes"]))
   assert_true(field(vault.cipher(id), "deletedDate") is String(_))
   assert_true(agent.cli(["sync"]) == "synced")
-  ignore(agent.cli(["note", note], ok=false))
+  ignore(agent.cli(["item", "get", note], ok=false))
   println(
     "Writes: login and secure note changes verified against Vaultwarden; history retained, ambiguous removal refused, items in trash",
+  )
+}
+
+///|
+async fn verify_stdin_note(agent : Agent, vault : FixtureVault) -> Unit {
+  let before = vault.ciphers()
+  let create = [
+    "item", "create", "--category", "note", "--title", "00000000-0000-4000-8000-000000000000",
+  ]
+  let initial = @utf8.encode("  初期\r\n.\n\n末尾 \n\n")
+  ignore(agent.cli(create + ["--note", "fixture forbidden argv"], ok=false))
+  let receipt = @json.parse(
+    run(agent.cli, create, input=initial, environment=agent.environment),
+  )
+  let item = vault.only_new(before)
+  guard item is { "id": String(id), "type": Number(2, ..), .. } else {
+    fail("expected stdin secure note")
+  }
+  let expected : Json = { "id": id }
+  assert_true(receipt == expected)
+  assert_true(plain(vault.item_key(item), field(item, "notes")) == initial)
+  let get = ["item", "get", id, "--fields", "note", "--reveal"]
+  let result = command(agent.cli, get, environment=agent.environment)
+  assert_true(result.exit_code == 0 && result.stdout_binary() == initial)
+  // All refusals leave the complete encrypted item and revision unchanged.
+  let uuid_title = "00000000-0000-4000-8000-000000000000"
+  for
+    args in [
+      ["item", "edit", id, "--note"],
+      ["item", "edit", id, "--note", "-i"],
+      ["item", "edit", id, "--folder", "wrong folder", "--note", "-"],
+      ["item", "delete", id, "--username", "wrong user", "--yes"],
+      ["item", "edit", uuid_title, "--note", "-"],
+      ["item", "delete", uuid_title, "--yes"],
+    ] {
+    run_quiet(
+      agent.cli,
+      args,
+      input=b"unrequested",
+      environment=agent.environment,
+      ok=false,
+    )
+  }
+  let edit = ["item", "edit", id, "--note", "-"]
+  run_quiet(
+    agent.cli,
+    ["item", "edit", id],
+    input=b"unrequested",
+    environment=agent.environment,
+    ok=false,
+  )
+  run_quiet(
+    agent.cli,
+    edit,
+    input=b"\xff",
+    environment=agent.environment,
+    ok=false,
+  )
+  assert_true(vault.cipher(id) == item)
+  let revised = @utf8.encode("revised\n.\n\n終 \r\n")
+  run_quiet(agent.cli, edit, input=revised, environment=agent.environment)
+  let item = vault.cipher(id)
+  assert_true(plain(vault.item_key(item), field(item, "notes")) == revised)
+  run_quiet(agent.cli, edit, input=b"", environment=agent.environment)
+  let empty = vault.cipher(id)
+  let notes = field(empty, "notes")
+  assert_true(notes is Null || plain(vault.item_key(empty), notes) == b"")
+  ignore(agent.cli(["item", "delete", id, "--yes"]))
+  assert_true(field(vault.cipher(id), "deletedDate") is String(_))
+}
+
+///|
+async fn verify_generated_keys(
+  agent : Agent,
+  vault : FixtureVault,
+  work : String,
+) -> Unit {
+  let generated = []
+  let fingerprints : Set[String] = Set([])
+  for n in 0..<2 {
+    let before = vault.ciphers()
+    let title = "generated fixture \{n}"
+    let receipt = @json.parse(
+      agent.cli(["item", "create", "--category", "ssh-key", "--title", title]),
+    )
+    let item = vault.only_new(before)
+    guard item
+      is {
+        "id": String(id),
+        "type": Number(5, ..),
+        "name": name,
+        "sshKey": {
+          "privateKey": private_key,
+          "publicKey": public_key,
+          "keyFingerprint": fp,
+          ..
+        },
+        ..
+      } else {
+      fail("expected generated SSH cipher")
+    }
+    let key = vault.item_key(item)
+    assert_true(plain(key, name) == @utf8.encode(title))
+    // Authenticate the private field without extracting its plaintext. Only
+    // the public blob from the server goes to OpenSSH, never a private file.
+    ignore(authenticated(key, private_key))
+    let line = @utf8.decode(plain(key, public_key))
+    guard line.split(" ").collect()[:] is ["ssh-ed25519", blob, ..] &&
+      @base64.decode(blob).length() == 51 else {
+      fail("expected Ed25519 public blob")
+    }
+    let path = work + "/generated-\{n}.pub"
+    @fs.write_text(path, "ssh-ed25519 \{blob}\n")
+    let description = run(host_tool("ssh-keygen"), ["-E", "sha256", "-lf", path])
+    guard description.split(" ").collect()[:] is ["256", fingerprint, ..] else {
+      fail("OpenSSH did not recognize generated key")
+    }
+    let fingerprint = fingerprint.to_owned()
+    let expected : Json = {
+      "id": id,
+      "publicKey": line,
+      "fingerprint": fingerprint,
+    }
+    assert_true(receipt == expected)
+    assert_true(
+      agent.cli(["item", "get", id, "--fields", "public-key"]) == line,
+    )
+    ignore(
+      agent.cli(
+        ["item", "get", id, "--fields", "private-key", "--reveal"],
+        ok=false,
+      ),
+    )
+    assert_true(plain(key, fp) == @utf8.encode(fingerprint))
+    assert_true(
+      !fingerprints.contains(fingerprint) &&
+      !vault.transcript.contains(fingerprint),
+    )
+    fingerprints.add(fingerprint)
+    generated.push((id, path))
+  }
+  assert_true(agent.cli(["sync"]) == "synced")
+  for (id, path) in generated {
+    run_quiet(host_tool("ssh-add"), ["-T", path], environment=agent.environment)
+    ignore(agent.cli(["item", "delete", id, "--yes"]))
+    assert_true(field(vault.cipher(id), "deletedDate") is String(_))
+    run_quiet(
+      host_tool("ssh-add"),
+      ["-T", path],
+      environment=agent.environment,
+      ok=false,
+    )
+  }
+  println(
+    "OpenSSH signed and verified with both generated vault keys; trashed keys refused",
   )
 }
 
@@ -1423,18 +1730,25 @@ async fn verify_retained_touchid(
   assert_true(agent.interactive_unlock().contains("unlocked"))
   assert_true(agent.cli(["status"]).contains("SSH only"))
   assert_true(
-    agent.cli(["note", "mbw-e2e-note"], ok=false).contains("SSH-only"),
+    agent
+    .cli(
+      ["item", "get", "mbw-e2e-note", "--fields", "note", "--reveal"],
+      ok=false,
+    )
+    .contains("full vault unlock required"),
   )
-  agent.reject_write(vault)
+  agent.reject_write(vault, "full vault unlock required")
   assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
   run_quiet(ssh_add, ["-T", public_file], environment~)
   verify_git_signature(work, environment)
   assert_true(agent.cli(["login"], password=PASSWORD) == "logged in")
   assert_true(agent.cli(["status"]).contains("SSH only"))
-  agent.reject_write(vault)
+  agent.reject_write(vault, "full vault unlock required")
   assert_true(agent.cli(["sync"]) == "synced")
   assert_true(!agent.cli(["status"]).contains("SSH only"))
-  assert_true(agent.cli(["remove", "mbw-e2e-ssh-key", "--yes"]) == "trashed")
+  assert_true(
+    agent.cli(["item", "delete", "mbw-e2e-ssh-key", "--yes"]) == "trashed",
+  )
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   if cancel is Some(_) {
     assert_true(agent.cli(["lock"]) == "locked")

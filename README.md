@@ -2,7 +2,7 @@
 
 Bitwarden headless SSH agent written in MoonBit.
 
-- Encrypted vault reads and three online mutations: `add`, `edit`, and `remove` (trash)
+- Encrypted vault reads and three online mutations: `item create`, `item edit`, and `item delete` (trash)
 - ssh-agent socket for **git commit signing** (Ed25519 / RSA-SHA2)
 - Opt-in Secure Enclave unlock for SSH signing across restarts (hardware verification pending)
 - Key × operation policy and in-memory audit events on signing and secret reads
@@ -32,16 +32,33 @@ If you created `~/.config/mbw` manually, make it private with `chmod 700 ~/.conf
 
 With the macOS helper, `mbw touchid enable` registers this Mac online for offline SSH signing; after restarting, the agent still starts locked. `mbw touchid disable` locks and deletes both the saved enrollment and its Secure Enclave key. Re-enabling requires online registration again. Changing the Mac's enrolled fingerprints does not revoke an existing mbw registration. Only encrypted SSH data and the wrapped key survive a restart, not passwords or server tokens. Offline signing cannot reflect a server-side deletion or access revocation until a successful online sync.
 
-### Vault writes
+### Vault items
+
+`mbw item list` shows non-secret metadata (ID, title, category, folder and username). Filter with `--title`, `--category`, `--folder` or `--username`. Use an ID from this list to select a specific item. `item get`, `edit` and `delete` do not pick a winner among ambiguous titles.
 
 ```sh
-mbw add 'Example' alice --folder Work --uri https://example.org --uri https://login.example.org
-mbw add 'Recovery instructions' --note
-mbw edit 'Example' alice --folder Work
-mbw remove 'Example' alice --folder Work
+mbw item list --title 'Recovery' --category note
+mbw item get "$id"
+mbw item get "$id" --fields note --reveal
+mbw item get 'Example' --fields username
+mbw item get 'Example' --otp
+mbw item get 'Git signing' --fields public-key
 ```
 
-Enter the item password and multiline notes at the terminal, not on the command line. During `edit` you can keep, clear or replace each editable field; other fields are preserved. For login items, replacing a password retains its previous encrypted value in password history. You can select by UUID, name or login URI; `-i` ignores case when matching names. `remove` (`rm`) moves an item to the server's trash, never permanently deletes it. `--yes` skips the confirmation; use an item UUID in scripts. A missing folder named by `add` is created; a successful folder creation is not rolled back if the item creation fails.
+Use `mbw item list --category ssh-key` for stored vault items. `ssh-add -l` lists the identities advertised by the agent selected via `SSH_AUTH_SOCK`; to target mbw explicitly with its default socket, run `SSH_AUTH_SOCK="$HOME/.config/mbw/agent.sock" ssh-add -l`. If you customized `socket_path`, use that path instead. Listing is not proof of signing permission: use `ssh-add -T public-key.pub` on the same socket to verify signing. There is no private-key field output.
+
+```sh
+mbw item create --category login --title 'Example' --username alice --folder Work --uri https://example.org
+mbw item create --category note --title 'Recovery instructions' < recovery.md
+mbw item edit 'Recovery instructions' --note - < updated.md
+mbw item edit 'Example' --note 'Non-sensitive note'
+mbw item create --category ssh-key --title 'Git signing'
+mbw item delete 'Example' --username alice --folder Work
+```
+
+`item create` prints JSON containing the server's `id`. For `ssh-key`, it also includes `publicKey` (the OpenSSH line to register on GitHub) and `fingerprint` (SHA256). On edit/delete, `--username` and `--folder` only narrow the selection; they do not change fields.
+
+When creating a secure note, redirected stdin supplies the body. When editing a login or secure note, `--note -` reads redirected UTF-8 through EOF (up to 65,536 bytes), including blank lines and trailing newlines. An empty body clears the field. The value after `--note` is required; use stdin for literal text starting with `-`. `--note 'text'` puts the text in process arguments and possibly shell history: for sensitive notes, use redirection or the hidden interactive prompt. Passwords and SSH private keys cannot be supplied as arguments. `ssh-key` generates a new Ed25519 key in the agent and saves it encrypted in the vault; it does not read an existing private key or print the new one. During `edit` you can keep, clear or replace each editable field; other fields are preserved. For login items, replacing a password retains its previous encrypted value in password history. A UUID-shaped selector matches only an ID, never a title; any explicit username/folder filter must also match. Other selectors match by name or login URI; `-i` ignores case when matching names. `item delete` moves an item to the server's trash, never permanently deletes it. `--yes` skips the confirmation; use an item UUID in scripts. A missing folder named by `item create` is created; a successful folder creation is not rolled back if the item creation fails.
 
 Writes require both a full vault unlock and a live server login. A locked agent or SSH-only Touch ID session cannot write. If a request's outcome is uncertain, sync and inspect the vault before retrying; an interrupted request may already have changed the server. Use the Web Vault to restore a trashed item.
 
