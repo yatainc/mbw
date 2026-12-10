@@ -32,6 +32,12 @@ If you created `~/.config/mbw` manually, make it private with `chmod 700 ~/.conf
 
 With the macOS helper, `mbw touchid enable` registers this Mac online for offline SSH signing; after restarting, the agent still starts locked. `mbw touchid disable` locks and deletes both the saved enrollment and its Secure Enclave key. Re-enabling requires online registration again. Changing the Mac's enrolled fingerprints does not revoke an existing mbw registration. Only encrypted SSH data and the wrapped key survive a restart, not passwords or server tokens. Offline signing cannot reflect a server-side deletion or access revocation until a successful online sync.
 
+### Account two-step login
+
+If the server asks for an authenticator code during `mbw login`, a password-based `mbw unlock`, or `mbw touchid enable`, enter the six digits from your authenticator at the hidden terminal prompt. Do not pass codes in arguments, environment variables, or stdin. If no terminal is available, a challenged login fails; run `mbw login` interactively first. `mbw item get … --otp` is unrelated: it generates a code for a site stored *inside* an unlocked vault.
+
+After successful TOTP, mbw keeps a server-issued remembered-device token **only for the lifetime of this agent**. As long as the server accepts it, subsequent password logins do not need another code. Locking does not forget it; restarting the agent does. Server policy, expiry, or revocation can require another code. `sync` never prompts, and an enrolled offline SSH-only Touch ID unlock does not contact the server. Email codes and WebAuthn/Duo are not supported.
+
 ### Vault items
 
 `mbw item list` shows non-secret metadata (ID, title, category, folder and username). Filter with `--title`, `--category`, `--folder` or `--username`. Use an ID from this list to select a specific item. `item get`, `edit` and `delete` do not pick a winner among ambiguous titles.

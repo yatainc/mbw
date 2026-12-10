@@ -34,6 +34,7 @@ jobs:
         run: |
           nix develop -c moon test --deny-warn
           nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --simulate-touchid --rbw
+          nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --totp
 
       # Hosted macOS runners cannot test hardware Touch ID.
       - name: Swift helper and LaunchAgent template

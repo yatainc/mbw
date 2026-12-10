@@ -15,7 +15,7 @@ pub async fn create_cipher(Endpoints, String, @json.Json) -> @json.Json raise Ht
 
 pub async fn create_folder(Endpoints, String, @json.Json) -> @json.Json raise HttpError
 
-pub async fn login(Endpoints, String, String, String, String?, Int32?) -> TokenRes raise HttpError
+pub async fn login(Endpoints, String, String, String, totp? : String, remembered? : String) -> TokenRes raise HttpError
 
 pub fn parse_prelogin(@json.Json) -> PreloginRes raise ApiError
 
@@ -33,7 +33,7 @@ pub async fn sync_raw(Endpoints, String) -> @json.Json raise HttpError
 
 pub fn token_client_credentials_body(String, String, String, String) -> String
 
-pub fn token_password_grant_body(String, String, String, String?, Int32?) -> String
+pub fn token_password_grant_body(String, String, String, totp? : String, remembered? : String) -> String
 
 pub async fn trash_cipher(Endpoints, String, String) -> Unit raise HttpError
 
@@ -51,6 +51,8 @@ pub suberror ApiError {
 pub suberror HttpError {
   RequestFailed(String)
   Status(Int32)
+  TotpRequired
+  UnsupportedTwoFactor
   BadResponse(String)
 }
 
@@ -104,6 +106,7 @@ pub(all) struct SyncProfile {
 pub(all) struct TokenRes {
   access_token : String
   refresh_token : String
+  two_factor_token : String?
   key : String
 }
 

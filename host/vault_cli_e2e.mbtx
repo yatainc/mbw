@@ -16,6 +16,7 @@ import {
   "moonbitstack/mooncrypt@0.5.2/kdf/pbkdf2",
   "moonbitstack/mooncrypt@0.5.2/mac/hmac",
   "moonbitstack/mooncrypt@0.5.2/spec",
+  "moonbitstack/mooncrypt@0.5.2/otp",
   "moonbitstack/moonseed@0.2.1",
   "moonbitstack/moonseed@0.2.1/system",
 }
@@ -213,12 +214,18 @@ async fn start_vault(
   work : String,
   docker : Bool,
   ca : String?,
+  totp~ : Bool,
 ) -> FixtureServer {
   let settings = {
     "SIGNUPS_ALLOWED": "true",
     "WEB_VAULT_ENABLED": "false",
     "I_REALLY_WANT_VOLATILE_STORAGE": "true",
     "ROCKET_CLI_COLORS": "false",
+  }
+  // Each challenged PTY exchange performs two password grants. Keep the
+  // loopback test independent of Vaultwarden's per-IP login burst limiter.
+  if totp {
+    settings["LOGIN_RATELIMIT_MAX_BURST"] = "32"
   }
   if ca is Some(_) {
     let directory = if docker { "/mbw-test" } else { work }
@@ -314,6 +321,7 @@ fn enc(key : Bytes, plaintext : Bytes) -> String raise {
 struct FixtureVault {
   server : FixtureServer
   token : String
+  auth : String
   user_key : Bytes
   folder_id : String
   login_id : String
@@ -503,12 +511,13 @@ async fn register(
       "id",
     ),
   )
-  { server, token, user_key, folder_id, login_id, transcript, }
+  { server, token, auth, user_key, folder_id, login_id, transcript, }
 }
 
 ///|
 struct Options {
   docker : Bool
+  totp : Bool
   tls : Bool
   launchd : Bool
   rbw : Bool
@@ -519,7 +528,7 @@ struct Options {
 ///|
 fn usage() -> Unit {
   println(
-    "usage: moon run --target native host/vault_cli_e2e.mbtx -- [--docker] [--tls] [--launchd] [--rbw] [--simulate-touchid | --helper <path>]",
+    "usage: moon run --target native host/vault_cli_e2e.mbtx -- [--docker] [--tls] [--totp | [--launchd] [--rbw] [--simulate-touchid | --helper <path>]]",
   )
 }
 
@@ -536,6 +545,7 @@ fn options(args : ArrayView[String]) -> Options raise {
       }
       [
         "--docker"
+        | "--totp"
         | "--tls"
         | "--launchd"
         | "--rbw"
@@ -557,11 +567,18 @@ fn options(args : ArrayView[String]) -> Options raise {
   }
   let opts = {
     docker: flags.contains("--docker"),
+    totp: flags.contains("--totp"),
     tls: flags.contains("--tls"),
     launchd: flags.contains("--launchd"),
     rbw: flags.contains("--rbw"),
     simulate: flags.contains("--simulate-touchid"),
     helper,
+  }
+  if opts.totp &&
+    (opts.rbw || opts.simulate || opts.launchd || opts.helper is Some(_)) {
+    fail(
+      "--totp runs a separate password-auth scenario; combine only with --docker/--tls",
+    )
   }
   if opts.simulate && opts.helper is Some(_) {
     fail("choose one Touch ID helper")
@@ -740,7 +757,10 @@ async fn Agent::prompt(
           }
         }
       }
-      assert_true((child.wait() == 0) == ok)
+      let status = child.wait()
+      if (status == 0) != ok {
+        fail("unexpected terminal exit status \{status} for \{words[0]}")
+      }
     }
   }
   transcript
@@ -891,7 +911,7 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   }
   let keygen = host_tool("ssh-keygen")
   let ca = if opts.tls { Some(certificates(work)) } else { None }
-  let server = start_vault(group, work, opts.docker, ca)
+  let server = start_vault(group, work, opts.docker, ca, totp=opts.totp)
   let vault = register(server, work, keygen)
   let rbw = if opts.rbw { Some(compare_rbw(group, work, server)) } else { None }
   let base = work + "/.config/mbw"
@@ -944,6 +964,10 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
     println("HTTPS: wrong hostname rejected, even with the trusted test CA")
   }
   agent.write_config(server.url)
+  if opts.totp {
+    verify_authenticator(agent, trusted, work, vault)
+    return
+  }
   assert_true(agent.cli(["config", "show"]).contains("base_url: " + server.url))
   ignore(agent.cli(["config", "set", "accept_interval_ms", "10"]))
   assert_true(agent.cli(["config", "show"]).contains("accept_interval_ms: 10"))
@@ -1005,6 +1029,160 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   run_quiet(host_tool("ssh-add"), ["-l"], environment~, ok=false)
   println(
     "vault_e2e: PASS — \{if opts.tls { "HTTPS" } else { "HTTP" }} unlock, vault SSH signing/verification, lock refusal",
+  )
+}
+
+///|
+fn authenticator_secret(key : String) -> Bytes raise {
+  // Vaultwarden generates exactly 20 bytes encoded as 32 unpadded base32 digits.
+  guard key.length() == 32 else { fail("unexpected authenticator key length") }
+  let mut bits = 0
+  let mut count = 0
+  let decoded : Array[Byte] = []
+  for c in @utf8.encode(key) {
+    let value = if c >= b'A' && c <= b'Z' {
+      c.to_int() - b'A'.to_int()
+    } else if c >= b'2' && c <= b'7' {
+      c.to_int() - b'2'.to_int() + 26
+    } else {
+      fail("unexpected authenticator key encoding")
+    }
+    bits = (bits << 5) | value
+    count += 5
+    if count >= 8 {
+      count -= 8
+      decoded.push((bits >> count).to_byte())
+    }
+  }
+  Bytes::from_array(decoded)
+}
+
+///|
+async fn FixtureVault::enable_authenticator(
+  self : FixtureVault,
+) -> (Bytes, UInt64) {
+  let token = self.token
+  let setup = @json.parse(
+    self.server.request(
+      Post,
+      "/api/two-factor/get-authenticator",
+      body=({ "masterPasswordHash": self.auth } : Json).stringify(),
+      token~,
+    ),
+  )
+  let key = text(field(field(setup, "authenticator"), "key"))
+  let secret = authenticator_secret(key)
+  let step = @env.now() / 30000UL
+  let body : Json = {
+    "key": key,
+    "token": @otp.hotp(secret, step),
+    "userVerificationToken": field(setup, "userVerificationToken"),
+  }
+  let result = @json.parse(
+    self.server.request(
+      Post,
+      "/api/two-factor/authenticator",
+      body=body.stringify(),
+      token~,
+    ),
+  )
+  assert_true(field(field(result, "authenticator"), "enabled") is True)
+  (secret, step)
+}
+
+///|
+async fn fresh_step(previous : UInt64) -> UInt64 {
+  // Enrollment and successful grants consume their time step on the server.
+  let now = @env.now()
+  if now / 30000UL <= previous {
+    @async.sleep(((previous + 1UL) * 30000UL - now).to_int() + 50)
+  }
+  @env.now() / 30000UL
+}
+
+///|
+async fn verify_authenticator(
+  agent : Agent,
+  trusted : Map[String, String],
+  work : String,
+  vault : FixtureVault,
+) -> Unit {
+  let (secret, enrolled) = vault.enable_authenticator()
+  let mut used = enrolled
+  let public = work + "/fixture_ssh_key.pub"
+  let ask = async fn(verb, code, ok) {
+    agent.prompt(
+      [verb],
+      [("Master password: ", PASSWORD), ("Authenticator code: ", code)],
+      ok~,
+    )
+  }
+  let reject = async fn(verb) {
+    assert_true(
+      agent
+      .cli([verb], password=PASSWORD, ok=false)
+      .contains("authenticator code requires an interactive terminal"),
+    )
+    assert_true(
+      agent.cli(["status"]).has_prefix("locked; server: not logged in"),
+    )
+    run_quiet(
+      host_tool("ssh-add"),
+      ["-T", public],
+      environment=agent.environment,
+      ok=false,
+    )
+  }
+  agent.with_direct(trusted, () => {
+    reject("login")
+    // A well-formed six-digit answer outside the server's allowed drift window.
+    let now = @env.now() / 30000UL
+    let possible = Set([])
+    for i in 0..<5 {
+      possible.add(@otp.hotp(secret, now - 1UL + i.to_uint64()))
+    }
+    let mut n = 0
+    while possible.contains(n.to_string().pad_start(6, '0')) {
+      n += 1
+    }
+    assert_true(
+      ask("unlock", n.to_string().pad_start(6, '0'), false).contains(
+        "ERROR unlock:",
+      ),
+    )
+    reject("unlock")
+    used = fresh_step(enrolled)
+    assert_true(
+      ask("login", @otp.hotp(secret, used), true).contains("logged in"),
+    )
+    assert_true(agent.cli(["status"]).has_prefix("locked; server: logged in"))
+    // This Vaultwarden fixture issues a remember token. A password grant still
+    // requires the right password but no longer needs a terminal in this process.
+    ignore(agent.cli(["unlock"], password="wrong-fixture-password", ok=false))
+    assert_true(agent.cli(["status"]).has_prefix("locked;"))
+    agent.unlock()
+    assert_true(agent.cli(["lock"]) == "locked")
+    agent.unlock()
+    run_quiet(
+      host_tool("ssh-add"),
+      ["-T", public],
+      environment=agent.environment,
+    )
+  })
+  agent.with_direct(trusted, () => {
+    reject("unlock")
+    let next = fresh_step(used)
+    assert_true(
+      ask("unlock", @otp.hotp(secret, next), true).contains("unlocked"),
+    )
+    run_quiet(
+      host_tool("ssh-add"),
+      ["-T", public],
+      environment=agent.environment,
+    )
+  })
+  println(
+    "Authenticator E2E: PASS — challenged login/unlock, rejection without a terminal and with wrong code, same-agent remembered auth, fresh challenge after restart, verified SSH signatures",
   )
 }
 
@@ -1787,6 +1965,7 @@ async fn check_restart(agent : Agent, job : String, work : String) -> Unit {
 ///|
 async fn main {
   let opts = options(@env.args()[1:])
+  run_quiet("moon", ["build", "cmd/mbw", "cmd/mbw-agent", "--target", "native"])
   let work = run("mktemp", ["-d", "/tmp/mbwe2e-XXXXXXXX"])
   defer @fs.remove(work, recursive=true, allow_missing=true)
   if opts.helper is Some(path) {

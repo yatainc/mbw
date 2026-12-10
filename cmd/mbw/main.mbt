@@ -50,6 +50,12 @@ fn usage() -> Unit {
   println("  version         show version")
   println("")
   println("unlock uses MBW_PASSWORD, Touch ID, or a hidden terminal prompt")
+  println(
+    "If login, password unlock, or touchid enable requires an authenticator code,",
+  )
+  println(
+    "enter six digits at the hidden terminal prompt. No stdin, flag, or environment option.",
+  )
   println("agent socket: ~/.config/mbw/control.sock")
 }
 
@@ -163,7 +169,12 @@ async fn load_config() -> @config.Config? {
 ///|
 /// response (LOCK -> "locked", SYNC -> "synced", ...).
 async fn control_command(command : String, ok_msg? : String) -> Int32 {
-  match send_control(command) {
+  report_control(send_control(command), ok_msg?)
+}
+
+///|
+fn report_control(response : String?, ok_msg? : String) -> Int32 {
+  match response {
     Some(r) => {
       if r.has_prefix("ERROR") {
         println(r)
@@ -231,7 +242,33 @@ async fn password_command(verb : String, success : String) -> Int32 {
   if !ensure_agent() {
     return fail_with("agent not running and auto-spawn failed")
   }
-  control_command("\{verb} \{password}", ok_msg=success)
+  let response = send_control("\{verb} \{password}")
+  guard response is Some("TOTP_REQUIRED") else {
+    return report_control(response, ok_msg=success)
+  }
+  if !has_terminal() {
+    return fail_with("authenticator code requires an interactive terminal")
+  }
+  let code = hidden("Authenticator code: ") catch {
+    _ => return fail_with("authenticator code cancelled or unreadable")
+  }
+  guard totp_command(verb, password, code) is Some(command) else {
+    return fail_with("authenticator code must be six ASCII digits")
+  }
+  control_command(command, ok_msg=success)
+}
+
+///|
+fn totp_command(verb : String, password : String, code : String) -> String? {
+  guard code.length() == 6 else { return None }
+  for digit in code {
+    guard digit >= '0' && digit <= '9' else { return None }
+  }
+  let payload : Json = {
+    "password": Json::string(password),
+    "code": Json::string(code),
+  }
+  Some("\{verb}_TOTP " + payload.stringify())
 }
 
 ///|

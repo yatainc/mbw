@@ -13,8 +13,11 @@ nix develop -c moon run --target native host/sign_verify.mbtx
 nix develop -c moon run --target native host/validate_plist.mbtx
 nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
   --docker --tls --launchd --simulate-touchid
+nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
+  --docker --tls --totp
 ```
 
+- [ ] 認証アプリのTOTPを**隔離アカウント自体**に設定し、初回の `login` / パスワード `unlock` がコードを要求すること、誤コード・非対話では解錠せず、正しいコードの後だけ通常の署名ができることを確認する。agent再起動後に記憶済みトークンをディスクから復元しない。項目の `--otp` 表示テストで代用しない。
 - [ ] HTTPS：未信頼のテストCAは拒否され、`MBW_CA_FILE` で明示したCAでは解錠できる。デフォルトは既定のTLS信頼ストア。証明書検証の無効化はしない。
 - [ ] Vaultwardenから読み込んだ鍵をApple標準の `ssh-add -l/-T`、`ssh-keygen -Y sign/verify`、`git commit -S` / `git verify-commit` で検証できる。ロック後は署名できない。
 - [ ] 使い捨てLaunchAgentの `bootstrap` / `bootout`、2ソケットの0600、KeepAliveでロック状態に戻ることを確認する。普段のLaunchAgentには触れない。

@@ -73,6 +73,100 @@ async test "public transport matches bw and Vaultwarden routes; trash is never D
 }
 
 ///|
+async test "token endpoint classifies challenges and sends only the selected credential" {
+  let server = @http.Server(@socket.Addr::parse("127.0.0.1:0"))
+  defer server.close()
+  let ep : @api.Endpoints = {
+    api: "",
+    identity: "http://127.0.0.1:\{server.addr.port}/identity",
+  }
+  let plain = "&twoFactorToken=&twoFactorProvider="
+  let challenge = "{\"error\":\"invalid_grant\",\"TwoFactorProviders\":[\"1\",\"0\"],\"TwoFactorProviders2\":{\"0\":null,\"1\":{}}}"
+  let cases = [
+    (400, challenge, plain, "totp"),
+    (
+      400, "{\"error\":\"invalid_grant\",\"twoFactorProviders\":[1,0]}", plain, "totp",
+    ),
+    (
+      400, "{\"error\":\"invalid_grant\",\"TwoFactorProviders\":[\"0\"]}", plain,
+      "totp",
+    ),
+    (
+      400, "{\"error\":\"invalid_grant\",\"TwoFactorProviders2\":{\"7\":{\"0\":null}}}",
+      plain, "unsupported",
+    ),
+    (
+      400, "{\"error\":\"invalid_grant\",\"TwoFactorProviders\":[5]}", plain, "unsupported",
+    ),
+    (
+      400, "{\"error\":\"invalid_grant\",\"error_description\":\"private fixture\"}",
+      plain, "status",
+    ),
+    (400, "not json", plain, "status"),
+    (400, challenge + " ".repeat(16384), plain, "status"),
+    (401, challenge, plain, "status"),
+    (
+      200, "{\"access_token\":\"a\",\"refresh_token\":\"r\",\"Key\":\"k\",\"TwoFactorToken\":\"device+/=\"}",
+      "&twoFactorToken=001234&twoFactorProvider=0&twoFactorRemember=1", "issued",
+    ),
+    (
+      200, "{\"access_token\":\"a\",\"refresh_token\":\"r\",\"Key\":\"k\"}", "&twoFactorToken=device%2B%2F%3D&twoFactorProvider=5",
+      "ok",
+    ),
+  ]
+  @async.with_task_group() <| group => {
+    let _ = group.spawn(() => {
+      for (status, response, suffix, _) in cases {
+        let (conn, _) = server.accept()
+        defer conn.close()
+        let req = conn.read_request()
+        assert_true(req.meth == Post && req.path == "/identity/connect/token")
+        assert_true(
+          req.headers.get("Content-Type") ==
+          Some("application/x-www-form-urlencoded"),
+        )
+        let form = @utf8.decode(conn.read_all())
+        assert_true(
+          form.split_once("&devicePushToken=") is Some((_, fields)) &&
+          fields == suffix,
+        )
+        conn.send_response(status, "Fixture")
+        conn.text.write(response)
+        conn.end_response()
+      }
+    })
+    let mut remembered : String? = None
+    for (status, _, _, expected) in cases {
+      let totp = if expected == "issued" { Some("001234") } else { None }
+      let actual = try {
+        let res = @api.login(
+          ep,
+          "fixture",
+          "hash",
+          "device",
+          totp?,
+          remembered?,
+        )
+        remembered = res.two_factor_token
+        if remembered == Some("device+/=") {
+          "issued"
+        } else if remembered is None {
+          "ok"
+        } else {
+          "unexpected"
+        }
+      } catch {
+        @api.TotpRequired => "totp"
+        @api.UnsupportedTwoFactor => "unsupported"
+        @api.Status(s) if s == status => "status"
+        _ => "unexpected"
+      }
+      assert_eq(actual, expected)
+    }
+  }
+}
+
+///|
 async test "reject unsafe cipher IDs before attempting transport" {
   let ep : @api.Endpoints = { api: "not-a-url", identity: "", }
   for id in ["", ".", "..", "a/b", "%2f", "a?b", "a#b"] {

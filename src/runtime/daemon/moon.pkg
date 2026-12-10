@@ -29,11 +29,19 @@ import {
   "moonbitstack/moonseed/system",
 }
 
+import {
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/socket",
+} for "wbtest"
+
 pkgtype(kind: "library")
 
 options(
+  targets: { "auth_wbtest.mbt": [ "native", "wasm" ] },
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/http",
+    "moonbitlang/core/async/socket",
   ],
 )

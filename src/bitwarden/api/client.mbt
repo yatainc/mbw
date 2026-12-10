@@ -40,6 +40,8 @@ pub suberror HttpError {
   RequestFailed(String)
   /// Keep only the status; error bodies may contain credentials.
   Status(Int32)
+  TotpRequired
+  UnsupportedTwoFactor
   /// Response body or shape problems.
   BadResponse(String)
 }
@@ -62,8 +64,8 @@ pub fn token_password_grant_body(
   ///| base64 of the master password hash (KDF auth hash)
   password_hash_b64 : String,
   device_id : String,
-  two_factor_token : String?,
-  two_factor_provider : Int32?,
+  totp? : String,
+  remembered? : String,
 ) -> String {
   let mut s : String = "grant_type=password&scope=api%20offline_access&username="
   s = s + url_encode(email)
@@ -72,15 +74,17 @@ pub fn token_password_grant_body(
   s = s + "&deviceIdentifier=" + url_encode(device_id)
   s = s + "&deviceName=mbw"
   s = s + "&devicePushToken="
-  match two_factor_token {
-    Some(t) => s = s + "&twoFactorToken=" + url_encode(t)
-    None => s = s + "&twoFactorToken="
+  // An explicit code supersedes a previously issued device token.
+  match (totp, remembered) {
+    (Some(code), _) =>
+      s +
+      "&twoFactorToken=" +
+      url_encode(code) +
+      "&twoFactorProvider=0&twoFactorRemember=1"
+    (None, Some(token)) =>
+      s + "&twoFactorToken=" + url_encode(token) + "&twoFactorProvider=5"
+    (None, None) => s + "&twoFactorToken=&twoFactorProvider="
   }
-  match two_factor_provider {
-    Some(p) => s = s + "&twoFactorProvider=\{p}"
-    None => s = s + "&twoFactorProvider="
-  }
-  s
 }
 
 ///|
@@ -147,12 +151,62 @@ fn hex_byte(c : Byte) -> String {
 }
 
 ///|
+// Vaultwarden 1.37.5 src/api/identity.rs: json_err_twofactor advertises
+// provider IDs in a legacy array and as keys in the newer metadata map.
+fn token_error(body : Bytes) -> HttpError {
+  let j = @json.parse(
+    @utf8.decode(body),
+    max_nesting_depth=32,
+    reject_duplicate_keys=true,
+  ) catch {
+    _ => return Status(400)
+  }
+  guard string_field(j, ["error"]) == Some("invalid_grant") else {
+    return Status(400)
+  }
+  match field(j, ["TwoFactorProviders2", "twoFactorProviders2"]) {
+    Some(Object(m)) if !m.is_empty() =>
+      if m.contains("0") {
+        TotpRequired
+      } else {
+        UnsupportedTwoFactor
+      }
+    Some(_) => Status(400)
+    None =>
+      match field(j, ["TwoFactorProviders", "twoFactorProviders"]) {
+        Some(Array(ids)) if !ids.is_empty() =>
+          if ids.any(fn(id) { id is String("0") || id is Number(0, ..) }) {
+            TotpRequired
+          } else {
+            UnsupportedTwoFactor
+          }
+        _ => Status(400)
+      }
+  }
+}
+
+///|
+async fn read_challenge(conn : @http.ClientConnection) -> Bytes {
+  // Read one extra byte to distinguish an exact fit from a truncated body.
+  let buf : FixedArray[Byte] = FixedArray::make(16385, 0)
+  for offset = 0; offset < buf.length(); {
+    let n = conn.read_into(buf.mut_view(start=offset)) catch { _ => return b"" }
+    if n == 0 {
+      return Bytes::from_array(buf[:offset])
+    }
+    continue offset + n
+  }
+  b""
+}
+
+///|
 async fn request(
   verb : @http.RequestMethod,
   url : String,
   headers : @http.Headers,
   body? : String,
   empty_response~ : Bool = false,
+  token_endpoint~ : Bool = false,
 ) -> Bytes raise HttpError {
   guard url.split_once("://") is Some((scheme, rest)) &&
     rest.split_once("/") is Some((authority, path)) else {
@@ -182,12 +236,17 @@ async fn request(
       response.code,
       if response.code == 200 && !empty_response {
         conn.read_all()
+      } else if token_endpoint && response.code == 400 {
+        read_challenge(conn)
       } else {
         b""
       },
     )
   } catch {
     _ => raise RequestFailed("request failed")
+  }
+  if token_endpoint && status == 400 {
+    raise token_error(response)
   }
   if status != 200 && !(empty_response && status == 204) {
     raise Status(status)
@@ -201,8 +260,9 @@ async fn request_json(
   url : String,
   headers : @http.Headers,
   body? : String,
+  token_endpoint~ : Bool = false,
 ) -> Json raise HttpError {
-  let response = request(verb, url, headers, body?)
+  let response = request(verb, url, headers, body?, token_endpoint~)
   @json.parse(@utf8.decode(response)) catch {
     _ => raise BadResponse("invalid JSON")
   }
@@ -233,17 +293,22 @@ pub async fn login(
   email : String,
   password_hash_b64 : String,
   device_id : String,
-  two_factor_token : String?,
-  two_factor_provider : Int32?,
+  totp? : String,
+  remembered? : String,
 ) -> TokenRes raise HttpError {
   let body = token_password_grant_body(
-    email, password_hash_b64, device_id, two_factor_token, two_factor_provider,
+    email,
+    password_hash_b64,
+    device_id,
+    totp?,
+    remembered?,
   )
   let j = request_json(
     Post,
     endpoints.identity + "/connect/token",
     { "Content-Type": "application/x-www-form-urlencoded" },
     body~,
+    token_endpoint=true,
   )
   parse_token(j) catch {
     _ => raise HttpError::BadResponse("token: parse failed")

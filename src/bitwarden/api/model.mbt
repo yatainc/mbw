@@ -89,6 +89,7 @@ pub fn parse_prelogin(j : Json) -> PreloginRes raise ApiError {
 pub(all) struct TokenRes {
   access_token : String
   refresh_token : String
+  two_factor_token : String?
   /// The profile's protectedSymmetricKey (EncString).
   key : String
 }
@@ -100,6 +101,7 @@ pub fn parse_token(j : Json) -> TokenRes raise ApiError {
       Some(v) => v
       None => raise MissingField("access_token")
     },
+    two_factor_token: string_field(j, ["TwoFactorToken", "twoFactorToken"]),
     refresh_token: match string_field(j, ["refresh_token"]) {
       Some(v) => v
       None => raise MissingField("refresh_token")

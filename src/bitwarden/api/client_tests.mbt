@@ -16,8 +16,7 @@ test "token_password_grant_body: field set and order" {
     "user@example.com",
     "hash==",
     "device-id",
-    Some("123456"),
-    Some(0),
+    totp="123456",
   )
   // the pieces must be present, url-encoded, in rbw's order
   assert_eq(body.contains("grant_type=password"), true)

@@ -24,6 +24,9 @@ pub(all) struct AgentRuntime {
   mut running : Bool
   priv mut active : VaultSession?
   priv mut access_token : String?
+  // The runtime's server/account and the password grant's device ID are fixed.
+  // Not part of the vault session or of the serialized Touch ID cache.
+  priv mut remembered : String?
   priv mut last_sync : Int64?
   priv mut revision : UInt64
   priv mut touchid_cache : TouchIdCache?
@@ -41,6 +44,7 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
     running: true,
     active: None,
     access_token: None,
+    remembered: None,
     last_sync: None,
     revision: 0UL,
     touchid_cache: None,

@@ -11,7 +11,22 @@ pub async fn handle_agent_control(
   match cmd {
     "PING" => "pong"
     "STATUS" => control_status(rt)
-    "LOGIN" => control_login(rt, rest)
+    "LOGIN" => control_login(rt, rest, None)
+    "LOGIN_TOTP" | "UNLOCK_TOTP" | "TOUCHID_SETUP_TOTP" => {
+      guard parse_auth_reply(rest) is Some((password, code)) else {
+        return "ERROR authentication: invalid TOTP request"
+      }
+      if cmd == "LOGIN_TOTP" {
+        control_login(rt, password, Some(code))
+      } else {
+        control_unlock(
+          rt,
+          password,
+          Some(code),
+          enroll=cmd == "TOUCHID_SETUP_TOTP",
+        )
+      }
+    }
     "LOCK" =>
       if rt.unlocking {
         "ERROR lock: vault operation in progress"
@@ -20,8 +35,8 @@ pub async fn handle_agent_control(
         "ok"
       }
     "TOUCHID_REMOVE" => control_remove_touchid(rt)
-    "UNLOCK" => control_unlock(rt, rest, enroll=false)
-    "TOUCHID_SETUP" => control_unlock(rt, rest, enroll=true)
+    "UNLOCK" => control_unlock(rt, rest, None, enroll=false)
+    "TOUCHID_SETUP" => control_unlock(rt, rest, None, enroll=true)
     "TOUCHID_UNLOCK" => control_unlock_touchid(rt)
     "TOUCHID_AVAILABLE" =>
       if rt.touchid_cache is Some(_) {
@@ -39,6 +54,7 @@ pub async fn handle_agent_control(
     "STOP" => {
       rt.lock()
       rt.access_token = None
+      rt.remembered = None
       rt.running = false
       "ok"
     }
@@ -73,17 +89,49 @@ fn control_status(rt : AgentRuntime) -> String {
 }
 
 ///|
+fn parse_auth_reply(payload : String) -> (String, String)? {
+  let req = @json.parse(payload, reject_duplicate_keys=true) catch {
+    _ => return None
+  }
+  guard req is Object(fields) &&
+    fields.length() == 2 &&
+    fields.get("password") is Some(String(password)) &&
+    fields.get("code") is Some(String(code)) &&
+    code.length() == 6 &&
+    code.iter().all(c => c.is_ascii_digit()) else {
+    return None
+  }
+  Some((password, code))
+}
+
+///|
+priv enum AuthFailure {
+  Challenge
+  Rejected(String)
+}
+
+///|
+fn AuthFailure::response(self : AuthFailure, operation : String) -> String {
+  match self {
+    Challenge => "TOTP_REQUIRED"
+    Rejected(reason) => "ERROR \{operation}: \{reason}"
+  }
+}
+
+///|
 async fn authenticate(
-  cfg : @config.Config,
+  rt : AgentRuntime,
   password : String,
-) -> Result[(@kdf.AccountKeys, String), String] {
+  code : String?,
+) -> Result[(@kdf.AccountKeys, String), AuthFailure] {
+  let cfg = rt.config
   if password.is_empty() {
-    return Err("no password")
+    return Err(Rejected("no password"))
   }
   let endpoints = endpoints_of(cfg)
 
   let prelogin = @api.prelogin(endpoints, cfg.email) catch {
-    _ => return Err("prelogin failed (check base_url and network)")
+    _ => return Err(Rejected("prelogin failed (check base_url and network)"))
   }
 
   let kdf : @kdf.Kdf = if prelogin.kdf == 0 {
@@ -100,26 +148,51 @@ async fn authenticate(
     @kdf.Argon2id(prelogin.kdf_iterations, memory, parallelism)
   }
   let keys = @kdf.derive_keys(cfg.email, password, kdf) catch {
-    _ => return Err("KDF failed")
+    _ => return Err(Rejected("KDF failed"))
   }
 
   let auth_hash_b64 = @base64.encode(keys.auth_hash)
+  let remembered = if code is None { rt.remembered } else { None }
   let token = @api.login(
     endpoints,
     cfg.email,
     auth_hash_b64,
     "mbw-agent",
-    None,
-    None,
+    totp?=code,
+    remembered?,
   ) catch {
-    @api.HttpError::Status(code) => return Err("login failed (HTTP \{code})")
-    _ => return Err("login failed")
+    @api.HttpError::TotpRequired => {
+      rt.remembered = None
+      return Err(
+        if code is None {
+          Challenge
+        } else {
+          Rejected("authenticator code rejected")
+        },
+      )
+    }
+    @api.HttpError::UnsupportedTwoFactor => {
+      rt.remembered = None
+      return Err(
+        Rejected("server requires an unsupported two-step login method"),
+      )
+    }
+    @api.HttpError::Status(status) =>
+      return Err(Rejected("login failed (HTTP \{status})"))
+    _ => return Err(Rejected("login failed"))
+  }
+  if token.two_factor_token is Some(value) && !value.is_empty() {
+    rt.remembered = Some(value)
   }
   Ok((keys, token.access_token))
 }
 
 ///|
-async fn control_login(rt : AgentRuntime, password : String) -> String {
+async fn control_login(
+  rt : AgentRuntime,
+  password : String,
+  code : String?,
+) -> String {
   if rt.unlocking {
     return "ERROR login: authentication already in progress"
   }
@@ -127,13 +200,13 @@ async fn control_login(rt : AgentRuntime, password : String) -> String {
   defer {
     rt.unlocking = false
   }
-  match authenticate(rt.config, password) {
+  match authenticate(rt, password, code) {
     Ok((_, token)) if rt.running => {
       rt.access_token = Some(token)
       "ok"
     }
     Ok(_) => "ERROR login: agent stopping"
-    Err(reason) => "ERROR login: \{reason}"
+    Err(reason) => reason.response("login")
   }
 }
 
@@ -141,6 +214,7 @@ async fn control_login(rt : AgentRuntime, password : String) -> String {
 async fn control_unlock(
   rt : AgentRuntime,
   password : String,
+  code : String?,
   enroll~ : Bool,
 ) -> String {
   if rt.unlocking {
@@ -150,9 +224,9 @@ async fn control_unlock(
   defer {
     rt.unlocking = false
   }
-  let (keys, token) = match authenticate(rt.config, password) {
+  let (keys, token) = match authenticate(rt, password, code) {
     Ok(result) => result
-    Err(reason) => return "ERROR unlock: \{reason}"
+    Err(reason) => return reason.response("unlock")
   }
   let sync = @api.sync(endpoints_of(rt.config), token) catch {
     _ => return "ERROR unlock: sync failed"

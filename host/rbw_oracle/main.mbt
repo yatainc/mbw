@@ -30,8 +30,6 @@ async fn compare() -> Bool {
     email,
     @base64.encode(keys.auth_hash),
     "mbw-fixture-oracle",
-    None,
-    None,
   )
   let sync = @api.sync(endpoints, token.access_token)
   let vault = @vault.unlock(
