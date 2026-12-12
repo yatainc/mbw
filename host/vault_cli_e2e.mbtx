@@ -1728,6 +1728,7 @@ async fn verify_stdin_note(agent : Agent, vault : FixtureVault) -> Unit {
   let empty = vault.cipher(id)
   let notes = field(empty, "notes")
   assert_true(notes is Null || plain(vault.item_key(empty), notes) == b"")
+  assert_true(agent.cli(get).is_empty())
   ignore(agent.cli(["item", "delete", id, "--yes"]))
   assert_true(field(vault.cipher(id), "deletedDate") is String(_))
 }

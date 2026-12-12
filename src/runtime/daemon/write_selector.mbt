@@ -210,19 +210,14 @@ fn sel_metadata(
 }
 
 ///|
+/// Keep the list/get allowlist explicit, including null folder and username.
 fn SelMetadata::json(self : SelMetadata) -> Json {
-  fn text(value : String?) -> Json {
-    match value {
-      None => Json::null()
-      Some(s) => Json::string(s)
-    }
-  }
   {
-    "id": Json::string(self.id),
-    "title": Json::string(self.title),
-    "category": Json::string(self.category),
-    "folder": text(self.folder),
-    "username": text(self.username),
+    "id": self.id,
+    "title": self.title,
+    "category": self.category,
+    "folder": self.folder.map(Json::string).unwrap_or(Json::null()),
+    "username": self.username.map(Json::string).unwrap_or(Json::null()),
   }
 }
 
@@ -344,11 +339,12 @@ fn write_find_cipher(
     if !matched && m.category == "login" && url is Some(u) {
       let login = sel_field(item, "login")
       for uri in sel_rows(login, "uris") {
-        if sel_uri(
-            sel_plain(sel_required(uri, "uri"), k),
-            sel_field(uri, "match"),
-            u,
-          ) {
+        guard uri is Object(_) else { fail("invalid URI row") }
+        guard sel_text(uri, "uri") is Some(cipher) && !cipher.is_empty() else {
+          continue
+        }
+        let stored = sel_plain(cipher, k)
+        if !stored.is_empty() && sel_uri(stored, sel_field(uri, "match"), u) {
           matched = true
           break
         }

@@ -90,6 +90,8 @@ fn item_read_field(
 ) -> String raise {
   let kind = sel_field(item, "type")
   let (obj, key) = match (field, kind) {
+    ("note", Number(1, ..) | Number(2, ..)) if sel_field(item, "notes") is Null =>
+      return ""
     ("note", _) => (item, "notes")
     ("username" | "password", Number(1, ..)) =>
       (sel_field(item, "login"), field)

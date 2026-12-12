@@ -1,51 +1,29 @@
-///| TOTP generation (RFC 6238). P2E-ready: pure function, no clock
-
-///| dependency (caller supplies the unix timestamp).
-
 ///|
-
-///| TOTP = HOTP(secret, floor(time / 30)) where HOTP is RFC 4226
-
-///| with HMAC-SHA1 and dynamic truncation, 6 digits.
-
-///|
-/// TOTP errors.
+/// Errors in a vault item's TOTP field, not an account login challenge.
 pub suberror TotpError {
   /// Invalid base32 character in the secret.
   BadBase32(String)
 }
 
-///| Base32 decode (RFC 4648, no padding — Bitwarden TOTP secrets
-
 ///|
-/// are stored without '=' padding).
+/// Accept RFC 4648 symbols with or without padding and line breaks.
 pub fn base32_decode(s : String) -> Bytes raise TotpError {
-  let alphabet = @utf8.encode("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
-  let b = @utf8.encode(s.to_upper())
   let out : Array[Byte] = []
-  let mut bits : Int32 = 0
-  let mut bits_count : Int32 = 0
-  for i = 0; i < b.length(); i = i + 1 {
-    let c = b[i]
-    if c == b'=' || c == b' ' || c == b'\n' || c == b'\r' {
-      continue
+  let mut bits = 0
+  let mut count = 0
+  for c in s {
+    let symbol = c.to_ascii_uppercase()
+    let value = match symbol {
+      'A'..<='Z' => symbol.to_int() - 'A'.to_int()
+      '2'..<='7' => symbol.to_int() - '2'.to_int() + 26
+      '=' | ' ' | '\n' | '\r' => continue
+      _ => raise BadBase32("invalid base32 character")
     }
-    // find in alphabet
-    let mut val : Int32 = -1
-    for j = 0; j < alphabet.length(); j = j + 1 {
-      if alphabet[j] == c {
-        val = j
-        break
-      }
-    }
-    if val < 0 {
-      raise BadBase32("invalid base32 character: \{c}")
-    }
-    bits = (bits << 5) | val
-    bits_count = bits_count + 5
-    if bits_count >= 8 {
-      bits_count = bits_count - 8
-      out.push(((bits >> bits_count) & 0xFF).to_byte())
+    bits = (bits << 5) | value
+    count += 5
+    if count >= 8 {
+      count -= 8
+      out.push(((bits >> count) & 0xff).to_byte())
     }
   }
   Bytes::from_array(out)
@@ -54,11 +32,9 @@ pub fn base32_decode(s : String) -> Bytes raise TotpError {
 ///|
 /// HOTP (RFC 4226): HMAC-SHA1 + dynamic truncation + mod 10^digits.
 pub fn hotp(secret : Bytes, counter : UInt64, digits : Int32) -> String {
-  // counter to 8-byte big-endian (UInt64 bit shifts)
-  // L-R3-3: use stdlib UInt64::to_be_bytes instead of manual encoding
-  let cb = counter.to_be_bytes()
-  // HMAC-SHA1
-  let mac = @hmac.mac(secret, cb, fn() -> &@spec.Hash { @sha1.Hasher::new() })
+  let mac = @hmac.mac(secret, counter.to_be_bytes(), fn() -> &@spec.Hash {
+    @sha1.Hasher::new()
+  })
   // dynamic truncation (RFC 4226 §5.3)
   let offset = (mac[mac.length() - 1] & 0x0F).to_int()
   let binary = ((mac[offset].to_int() & 0x7F) << 24) |
@@ -67,8 +43,8 @@ pub fn hotp(secret : Bytes, counter : UInt64, digits : Int32) -> String {
     (mac[offset + 3].to_int() & 0xFF)
   // compute 10^digits
   let mut modulus = 1
-  for i = 0; i < digits; i = i + 1 {
-    modulus = modulus * 10
+  for _ in 0..<digits {
+    modulus *= 10
   }
   let code = binary % modulus
   // zero-pad to digits
@@ -76,10 +52,9 @@ pub fn hotp(secret : Bytes, counter : UInt64, digits : Int32) -> String {
 }
 
 ///|
-/// TOTP (RFC 6238): configurable digits (default 6), 30-second period.
+/// Default TOTP (RFC 6238): six digits, 30-second period.
 pub fn totp(secret : Bytes, unix_time : UInt64) -> String {
-  let counter = unix_time / 30UL
-  hotp(secret, counter, 6)
+  totp_with_period(secret, unix_time, 30UL)
 }
 
 ///|
@@ -128,58 +103,35 @@ pub struct TotpParams {
 }
 
 ///|
-/// Parse a decimal digit string ("6"/"8"); returns None on junk.
-fn parse_digits(v : StringView) -> Int32? {
-  let n = @string.parse_int(v) catch { _ => return None }
-  if n > 0 && n <= 9 {
-    Some(n)
-  } else {
-    None
-  }
-}
-
-///|
-/// Parse a decimal u64 ("30"/"60"); returns None on junk.
-fn parse_period(v : StringView) -> UInt64? {
-  let n = @string.parse_uint64(v) catch { _ => return None }
-  if n > 0UL {
-    Some(n)
-  } else {
-    None
-  }
-}
-
-///|
 pub fn parse_totp_field(value : String) -> TotpParams raise TotpError {
-  if !value.has_prefix("otpauth://") {
-    // raw base32 secret
-    return { secret: base32_decode(value), digits: 6, period: 30UL, }
-  }
-  // otpauth:// URI: parse the query parameters
-  let query = match value.split_once("?") {
-    Some((_, q)) => q
-    None => raise BadBase32("otpauth url without query")
-  }
-  let mut secret : String? = None
-  let mut digits : Int32 = 6
-  let mut period : UInt64 = 30UL
-  for pair in query.split("&") {
-    let (k, v) = match pair.split_once("=") {
-      Some(kv) => kv
-      None => continue
+  let (encoded, digits, period) = if value.has_prefix("otpauth://") {
+    let url = @selurl.Url::decode(value, syntax=Whatwg) catch {
+      _ => raise BadBase32("invalid otpauth URI")
     }
-    match k {
-      "secret" => secret = Some(v.to_owned())
-      "digits" => if parse_digits(v) is Some(d) { digits = d }
-      "period" => if parse_period(v) is Some(p) { period = p }
-      _ => ()
+    let query = url.params() catch {
+      _ => raise BadBase32("invalid otpauth query")
     }
+    // Never substitute a SHA1 time-based code for a different scheme.
+    guard url.host == Some("totp") &&
+      query.get("algorithm").unwrap_or("SHA1").to_upper() == "SHA1" else {
+      raise BadBase32("unsupported OTP type or algorithm")
+    }
+    let digits = @string.parse_int(query.get("digits").unwrap_or("6")) catch {
+      _ => raise BadBase32("invalid digits")
+    }
+    let period = @string.parse_uint64(query.get("period").unwrap_or("30")) catch {
+      _ => raise BadBase32("invalid period")
+    }
+    guard digits > 0 && digits <= 9 && period > 0UL else {
+      raise BadBase32("invalid TOTP parameters")
+    }
+    (query.get("secret").unwrap_or(""), digits, period)
+  } else {
+    (value, 6, 30UL)
   }
-  let s = match secret {
-    Some(s) => s
-    None => raise BadBase32("otpauth url without secret")
-  }
-  { secret: base32_decode(s), digits, period, }
+  let secret = base32_decode(encoded)
+  guard !secret.is_empty() else { raise BadBase32("empty TOTP secret") }
+  { secret, digits, period, }
 }
 
 ///|
@@ -212,6 +164,27 @@ test "parse_totp_field: otpauth URI" {
 }
 
 ///|
+test "parse_totp_field: URI-encoded padding, label and query" {
+  let params = parse_totp_field(
+    "otpauth://totp/Example%3Aalice?issuer=Example&secret=MY%3D%3D%3D%3D%3D%3D&algorithm=SHA1&digits=8&period=60",
+  )
+  assert_eq(params.secret, b"f")
+  assert_eq(params.digits, 8)
+  assert_eq(params.period, 60UL)
+}
+
+///|
+test "parse_totp_field: do not produce plausible codes for blank or unsupported entries" {
+  for
+    input in [
+      "", "   ", "otpauth://totp/x?secret=", "otpauth://hotp/x?secret=MY&counter=1",
+      "otpauth://totp/x?secret=MY&algorithm=SHA256", "otpauth://totp/x?secret=MY&period=0",
+    ] {
+    assert_true((Some(parse_totp_field(input)) catch { _ => None }) is None)
+  }
+}
+
+///|
 test "parse_totp_field: otpauth without secret" {
   let result : Bool = try {
     let _ = parse_totp_field("otpauth://totp/x?digits=6")
@@ -220,6 +193,17 @@ test "parse_totp_field: otpauth without secret" {
     BadBase32(_) => false
   }
   assert_eq(result, false) // should raise
+}
+
+///|
+test "base32: RFC 4648 mixed-case, numeric range and invalid digits" {
+  assert_eq(base32_decode("mZXw6YTBoI======"), b"foobar")
+  assert_eq(base32_decode("77777777"), Bytes::make(5, 0xff))
+  for invalid in ["0", "1", "8", "9"] {
+    assert_true(
+      (Some(base32_decode(invalid)) catch { BadBase32(_) => None }) is None,
+    )
+  }
 }
 
 ///|

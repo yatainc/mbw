@@ -21,6 +21,22 @@ async test "item reads require an active full session; old read verbs do not dis
 }
 
 ///|
+test "clearing a login or secure note reads back as zero bytes, not a missing field" {
+  let keys = test_session(test_runtime()).vault_keys
+  for kind in [1, 2] {
+    let item = write_cipher_body(
+      { "name": "fixture", "type": kind, "notes": "" },
+      None,
+      "owner",
+      None,
+      keys,
+      "",
+    )
+    assert_eq(item_read_field(item, keys, "note"), "")
+  }
+}
+
+///|
 async test "offline item reads: metadata, reveal, raw field framing and policy" {
   let rt = test_runtime()
   let session = test_session(rt)

@@ -252,6 +252,37 @@ test "metadata includes every live type and whitelists fields" {
 }
 
 ///|
+test "blank login URI rows neither interrupt selection nor match every URL" {
+  let keys = sel_fixture_keys()
+  let req : Json = { "name": "https://example.com/" }
+  let hit : Json = {
+    "id": "a",
+    "name": sel_enc("site"),
+    "login": { "uris": [{ "uri": sel_enc("example.com") }] },
+  }
+  for blank in [Json::null(), Json::string(""), sel_enc("")] {
+    let other : Json = {
+      "id": "b",
+      "name": sel_enc("other"),
+      "login": { "uris": [{ "uri": blank, "match": 2 }] },
+    }
+    assert_eq(write_find_cipher(req, { "ciphers": [other, hit] }, keys), hit)
+  }
+  // A malformed row is not a blank URI: don't silently resolve a different item.
+  let bad : Json = {
+    "id": "b",
+    "name": sel_enc("other"),
+    "login": { "uris": ["invalid"] },
+  }
+  assert_true(
+    (Some(write_find_cipher(req, { "ciphers": [bad, hit] }, keys)) catch {
+      _ => None
+    })
+    is None,
+  )
+}
+
+///|
 test "URI and URL-shaped title share the same ambiguity check; userless does not win" {
   let k = sel_fixture_keys()
   let title : Json = { "name": sel_enc("https://example.com/"), "id": "a" }

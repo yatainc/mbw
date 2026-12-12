@@ -34,7 +34,7 @@ With the macOS helper, `mbw touchid enable` registers this Mac online for offlin
 
 ### Account two-step login
 
-If the server asks for an authenticator code during `mbw login`, a password-based `mbw unlock`, or `mbw touchid enable`, enter the six digits from your authenticator at the hidden terminal prompt. Do not pass codes in arguments, environment variables, or stdin. If no terminal is available, a challenged login fails; run `mbw login` interactively first. `mbw item get … --otp` is unrelated: it generates a code for a site stored *inside* an unlocked vault.
+If the server asks for an authenticator code during `mbw login`, a password-based `mbw unlock`, or `mbw touchid enable`, enter the six digits from your authenticator at the hidden terminal prompt. Do not pass codes in arguments, environment variables, or stdin. If no terminal is available, a challenged login fails; run `mbw login` interactively first. `mbw item get … --otp` is unrelated: it generates a code for a site stored *inside* an unlocked vault. It accepts a Base32 secret or a SHA1 `otpauth://totp/` URI. Unsupported algorithms and HOTP entries return an error rather than an incorrect code.
 
 After successful TOTP, mbw keeps a server-issued remembered-device token **only for the lifetime of this agent**. As long as the server accepts it, subsequent password logins do not need another code. Locking does not forget it; restarting the agent does. Server policy, expiry, or revocation can require another code. `sync` never prompts, and an enrolled offline SSH-only Touch ID unlock does not contact the server. Email codes and WebAuthn/Duo are not supported.
 
