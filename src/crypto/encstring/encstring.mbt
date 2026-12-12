@@ -30,7 +30,7 @@ pub(all) struct EncAsym {
 
 ///|
 pub(all) enum EncString {
-  /// `2.<b64(iv)>|<b64(ct)>|<b64(mac)>` — mac optional (2 or 3 parts).
+  /// `2.<b64(iv)>|<b64(ct)>|<b64(mac)>` — the wire format requires all three.
   Symmetric(EncSym)
   /// `4.<b64(ct)>` / `6.<b64(ct)>|<ignored hmac>`.
   Asymmetric(EncAsym)
@@ -50,42 +50,9 @@ pub suberror EncStringError {
   BadPadding
 }
 
-///| Split `b[from:to]` on an ASCII separator into (start, end) ranges.
-
 ///|
-/// The separator is a byte; inputs here are base64 text, so ASCII-only.
-fn split_ranges(
-  b : Bytes,
-  from : Int32,
-  to : Int32,
-  sep : Byte,
-) -> Array[(Int32, Int32)] {
-  let ranges : Array[(Int32, Int32)] = []
-  let mut start : Int32 = from
-  for i = from; i < to; i = i + 1 {
-    if b[i] == sep {
-      ranges.push((start, i))
-      start = i + 1
-    }
-  }
-  ranges.push((start, to))
-  ranges
-}
-
-///|
-/// Range of `b` as a String (base64 text is ASCII).
-fn part_str(b : Bytes, range : (Int32, Int32)) -> String raise EncStringError {
-  let (lo, hi) = range
-  @utf8.decode(b[lo:hi]) catch {
-    _ => raise Malformed("non-ascii part")
-  }
-}
-
-///|
-/// Range of `b` decoded from base64.
-fn part_b64(b : Bytes, range : (Int32, Int32)) -> Bytes raise EncStringError {
-  let s = part_str(b, range)
-  @base64.decode(s) catch {
+fn part_b64(part : StringView) -> Bytes raise EncStringError {
+  @base64.decode(part) catch {
     _ => raise Malformed("bad base64")
   }
 }
@@ -93,38 +60,31 @@ fn part_b64(b : Bytes, range : (Int32, Int32)) -> Bytes raise EncStringError {
 ///|
 /// Parse a wire-format EncString.
 pub fn EncString::parse(s : String) -> EncString raise EncStringError {
-  let b = @utf8.encode(s)
-  let top = split_ranges(b, 0, b.length(), b'.')
-  if top.length() != 2 {
+  guard s.split_once(".") is Some((kind, body)) && !body.contains(".") else {
     raise Malformed("expected <type>.<contents>")
   }
-  let (t_lo, t_hi) = top[0]
-  if t_hi - t_lo != 1 {
+  guard kind.length() == 1 && kind[0] is ('0'..<='9') else {
     raise Malformed("type must be a single digit")
   }
-  let ty = b[t_lo].to_int() - b'0'.to_int()
-  let (c_lo, c_hi) = top[1]
+  let ty = kind[0].to_int() - b'0'.to_int()
   match ty {
     2 => {
-      let sub = split_ranges(b, c_lo, c_hi, b'|')
-      // H4 fix: MAC is mandatory — a 2-part type 2 string (no MAC)
-      // enables padding-oracle attacks via a malicious server.
-      if sub.length() != 3 {
+      let parts = body.split("|").to_array()
+      guard parts[:] is [iv, ciphertext, mac] else {
         raise Malformed(
-          "type 2 must have exactly 3 parts (iv|ct|mac), got \{sub.length()}",
+          "type 2 must have exactly 3 parts (iv|ct|mac), got \{parts.length()}",
         )
       }
-      let iv = part_b64(b, sub[0])
-      let ciphertext = part_b64(b, sub[1])
-      let mac = if sub.length() > 2 { Some(part_b64(b, sub[2])) } else { None }
-      Symmetric({ iv, ciphertext, mac, })
+      Symmetric({
+        iv: part_b64(iv),
+        ciphertext: part_b64(ciphertext),
+        mac: Some(part_b64(mac)),
+      })
     }
     4 | 6 => {
-      // 4 and 6 differ only by the HMAC256 signature appended at the end;
-      // rbw takes the first part and ignores the rest, and so do we.
-      let first = split_ranges(b, c_lo, c_hi, b'|')[0]
-      let ciphertext = part_b64(b, first)
-      Asymmetric({ ciphertext, })
+      // As in rbw, the trailing signature on type 6 is not part of the RSA ciphertext.
+      let first = body.split_once("|").map(pair => pair.0).unwrap_or(body)
+      Asymmetric({ ciphertext: part_b64(first), })
     }
     _ => if ty < 6 { raise TooOld(ty) } else { raise Unimplemented(ty) }
   }

@@ -59,39 +59,10 @@ pub suberror KdfError {
   Pbkdf2TooManyIterations(String)
 }
 
-///| The KDF salt: Bitwarden uses the lowercased, trimmed account email
-
-///| (rbw: `email.trim().to_lowercase()`). ASCII treatment: account emails
-
-///| are ASCII on bitwarden.com and Vaultwarden, so ASCII-only casing is
-
-///| exact for them; a non-ASCII email would deviate from rbw's Unicode
-
 ///|
-/// lowercase and is out of scope.
+/// Keep the existing ASCII-only case conversion for the KDF salt, not the password.
 fn email_salt(email : String) -> Bytes {
-  let raw = @utf8.encode(email)
-  let mut start : Int32 = 0
-  let mut end : Int32 = raw.length()
-  fn is_ws(b : Byte) -> Bool {
-    b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
-  }
-  while start < end && is_ws(raw[start]) {
-    start = start + 1
-  }
-  while end > start && is_ws(raw[end - 1]) {
-    end = end - 1
-  }
-  let out : Array[Byte] = []
-  for i = start; i < end; i = i + 1 {
-    let b = raw[i]
-    if b >= b'A' && b <= b'Z' {
-      out.push(b + b'\x20')
-    } else {
-      out.push(b)
-    }
-  }
-  Bytes::from_array(out)
+  @utf8.encode(email.trim(chars=" \t\r\n").to_lower())
 }
 
 ///| Translate prelogin Argon2id parameters (MiB) into mooncrypt's Argon2
@@ -181,6 +152,15 @@ test "email_salt: trim + lowercase (Python oracle)" {
   let salt = email_salt("  User@Example.com \t")
   // Python: "  User@Example.com \t".strip().lower().encode().hex()
   assert_eq(@hex.encode(salt), "75736572406578616d706c652e636f6d")
+}
+
+///|
+test "email salt: keep internal spaces and non-ASCII characters unchanged" {
+  assert_eq(
+    email_salt("\r\n  Å.Name+TAG @Example.COM\t"),
+    @utf8.encode("Å.name+tag @example.com"),
+  )
+  assert_eq(email_salt("\t \r\n"), b"")
 }
 
 ///|

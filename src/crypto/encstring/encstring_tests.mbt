@@ -175,85 +175,30 @@ test "type 2 without mac is REJECTED (H4: MAC mandatory)" {
 
 ///|
 test "parse errors" {
-  let outcome : String = try {
-    let _ = EncString::parse("no-dot-here")
-    "ok"
-  } catch {
-    e =>
-      match e {
-        Malformed(_) => "malformed"
-        TooOld(t) => "too-old-\{t}"
-        Unimplemented(t) => "unimplemented-\{t}"
-        _ => "other"
-      }
+  for
+    (wire, expected) in [
+      ("no-dot-here", "malformed"),
+      ("4.aGk=.", "malformed"),
+      ("22.aGk=", "malformed"),
+      ("0.aGk=", "too-old-0"),
+      ("9.aGk=", "unimplemented-9"),
+      ("2.aGk=", "malformed"),
+      ("2.aGk=|aGk=|aGk=|aGk=", "malformed"),
+      ("2.!!!|???", "malformed"),
+      ("2.aGk=|!!!|aGk=", "malformed"),
+      ("x.aGk=", "malformed"),
+    ] {
+    let result = try {
+      ignore(EncString::parse(wire))
+      "accepted"
+    } catch {
+      Malformed(_) => "malformed"
+      TooOld(t) => "too-old-\{t}"
+      Unimplemented(t) => "unimplemented-\{t}"
+      _ => "other"
+    }
+    assert_eq(result, expected)
   }
-  assert_eq(outcome, "malformed")
-  // two-char type
-  assert_eq(
-    try {
-      let _ = EncString::parse("22.aGk=")
-      "ok"
-    } catch {
-      _ => "malformed"
-    },
-    "malformed",
-  )
-  // legacy types
-  assert_eq(
-    try {
-      let _ = EncString::parse("0.aGk=")
-      "ok"
-    } catch {
-      e =>
-        match e {
-          TooOld(0) => "too-old-0"
-          _ => "other"
-        }
-    },
-    "too-old-0",
-  )
-  assert_eq(
-    try {
-      let _ = EncString::parse("9.aGk=")
-      "ok"
-    } catch {
-      e =>
-        match e {
-          Unimplemented(9) => "unimplemented-9"
-          _ => "other"
-        }
-    },
-    "unimplemented-9",
-  )
-  // wrong part count for type 2
-  assert_eq(
-    try {
-      let _ = EncString::parse("2.aGk=")
-      "ok"
-    } catch {
-      _ => "malformed"
-    },
-    "malformed",
-  )
-  assert_eq(
-    try {
-      let _ = EncString::parse("2.aGk=|aGk=|aGk=|aGk=")
-      "ok"
-    } catch {
-      _ => "malformed"
-    },
-    "malformed",
-  )
-  // bad base64
-  assert_eq(
-    try {
-      let _ = EncString::parse("2.!!!|???")
-      "ok"
-    } catch {
-      _ => "malformed"
-    },
-    "malformed",
-  )
 }
 
 ///|
