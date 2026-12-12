@@ -28,6 +28,24 @@ Never contact a user's running agent.
   error: agent not running
   [1]
 
+No command was sent if the CLI could not connect to an agent.
+
+  $ printf 'fixture' | mbw.exe item create --category note --title example
+  error: agent not running
+  [1]
+  $ mbw.exe item create --category ssh-key --title example
+  error: agent not running
+  [1]
+
+Redirected notes are limited by UTF-8 bytes, not characters. Only the first reaches the agent connection.
+
+  $ printf '%*s文' 65533 '' | mbw.exe item create --category note --title example
+  error: agent not running
+  [1]
+  $ printf '%*s文' 65534 '' | mbw.exe item create --category note --title example
+  error: could not read a UTF-8 note of at most 65536 bytes
+  [1]
+
 Account settings from copy/paste or a manually edited JSON file.
 
   $ mbw.exe config set base_url https://vault.example.com

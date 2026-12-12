@@ -22,6 +22,44 @@ async test "control: mutations require a full vault and online login before pars
 }
 
 ///|
+test "write validation distinguishes login, note, resolution and confirmed changes" {
+  let login : Json = {
+    "op": "add",
+    "name": "n",
+    "type": 1,
+    "user": "alice",
+    "uris": ["a", "b"],
+  }
+  let note : Json = {
+    "op": "add",
+    "name": "n",
+    "type": 2,
+    "notes": "",
+    "uris": [],
+  }
+  assert_true(valid_write(login, false) && valid_write(note, false))
+  assert_false(valid_write(login, true) || valid_write(note, true))
+  assert_false(
+    valid_write({ "op": "add", "name": "n", "type": 2, "user": "alice" }, false),
+  )
+  assert_false(
+    valid_write({ "op": "add", "name": "n", "type": 2, "uris": ["a"] }, false),
+  )
+  for op in ["edit", "remove"] {
+    let req : Map[String, Json] = { "name": "n", "op": op }
+    assert_true(valid_write(Json::object(req), true))
+    assert_false(valid_write(Json::object(req), false))
+    req["id"] = "id"
+    req["revisionDate"] = "revision"
+    req["type"] = 1
+    assert_true(valid_write(Json::object(req), false))
+    req["notes"] = ""
+    assert_eq(valid_write(Json::object(req), false), op == "edit")
+    assert_false(valid_write(Json::object(req), true))
+  }
+}
+
+///|
 async test "control: invalid mutation never reaches the server or reflects supplied values" {
   let rt = test_runtime()
   let _ = test_session(rt)

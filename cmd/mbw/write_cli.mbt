@@ -177,6 +177,28 @@ fn enter_field(
 }
 
 ///|
+fn create_receipt(receipt : String, ssh : Bool) -> Result[Json, String] {
+  let json = @json.parse(receipt, reject_duplicate_keys=true) catch {
+    _ => return Err("invalid creation receipt; sync before retrying")
+  }
+  guard json is { "id": String(id), .. } else {
+    return Err("missing created item ID; sync before retrying")
+  }
+  let fields : Map[String, Json] = { "id": id }
+  if ssh {
+    guard json is { "publicKey": String(line), "fingerprint": String(fp), .. } else {
+      return Err("missing public key; sync before retrying")
+    }
+    fields["publicKey"] = Json::string(line)
+    fields["fingerprint"] = Json::string(fp)
+  }
+  if json is { "syncPending": True, .. } {
+    fields["syncPending"] = Json::boolean(true)
+  }
+  Ok(Json::object(fields))
+}
+
+///|
 async fn write_command(args : Array[String]) -> Int32 {
   let (fields, yes, note) = write_args(args) catch {
     _ => return fail_with("invalid vault write arguments; see mbw help")
@@ -255,24 +277,24 @@ async fn write_command(args : Array[String]) -> Int32 {
     }
   }
   // Once submitted, a lost acknowledgement is not proof of failure. Never retry.
-  match send_control("WRITE " + Json::object(fields).stringify()) {
+  let response = exchange_control("WRITE " + Json::object(fields).stringify()) catch {
+    _ => return fail_with("agent not running")
+  }
+  match response {
     Some(receipt) if add && receipt.has_prefix("{") => {
-      let json = @json.parse(receipt) catch {
-        _ => return fail_with("invalid creation receipt; sync before retrying")
-      }
-      guard json is { "id": String(id), .. } else {
-        return fail_with("missing created item ID; sync before retrying")
-      }
-      let output : Json = if fields["type"] is Number(5, ..) {
-        guard json
-          is { "publicKey": String(public_key), "fingerprint": String(fp), .. } else {
-          return fail_with("missing public key; sync before retrying")
-        }
-        { "id": id, "publicKey": public_key, "fingerprint": fp }
-      } else {
-        { "id": id }
+      let output = match
+        create_receipt(receipt, fields["type"] is Number(5, ..)) {
+        Ok(output) => output
+        Err(reason) => return fail_with(reason)
       }
       println(output.stringify())
+      if output is { "syncPending": True, .. } {
+        @stdio.stderr.text.write(
+          "warning: item created; local sync pending. Run mbw sync; do not resend the create.\n",
+        ) catch {
+          _ => ()
+        }
+      }
       0
     }
     Some("ok") if !add => {

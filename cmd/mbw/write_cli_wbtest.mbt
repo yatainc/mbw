@@ -18,6 +18,39 @@ test "create login maps flags to WRITE add and keeps URI order" {
 }
 
 ///|
+test "create receipt exposes only public fields and marks pending sync only when needed" {
+  for pending in [false, true] {
+    let fields : Map[String, Json] = {
+      "id": "created",
+      "publicKey": "line",
+      "fingerprint": "fp",
+      "privateKey": "never echo",
+    }
+    if pending {
+      fields["syncPending"] = Json::boolean(true)
+    }
+    for ssh in [false, true] {
+      let expected : Map[String, Json] = { "id": "created" }
+      if ssh {
+        expected["publicKey"] = "line"
+        expected["fingerprint"] = "fp"
+      }
+      if pending {
+        expected["syncPending"] = Json::boolean(true)
+      }
+      assert_eq(
+        create_receipt(Json::object(fields).stringify(), ssh),
+        Ok(Json::object(expected)),
+      )
+    }
+  }
+  assert_true(create_receipt("{\"syncPending\":true}", false) is Err(_))
+  assert_true(
+    create_receipt("{\"id\":\"created\",\"syncPending\":true}", true) is Err(_),
+  )
+}
+
+///|
 test "create SSH key carries only metadata" {
   let (fields, _, note) = write_args([
     "item", "create", "--title", "key", "--category", "ssh-key",
@@ -78,6 +111,32 @@ test "reject unsupported writes" {
       ["item", "create", "--category", "ssh-key", "--title", "n", "--uri", "u"],
     ] {
     assert_true((Some(write_args(args)) catch { _ => None }) is None)
+  }
+}
+
+///|
+async test "a lost acknowledgement after a complete WRITE is not a connection failure" {
+  let dir = "/tmp/mbw-reply-\{@async.now()}"
+  @fs.mkdir(dir, permission=0o700)
+  defer @fs.remove(dir, recursive=true)
+  let path = dir + "/control.sock"
+  let server = @uds.UdsServer::listen(path)
+  defer server.close()
+  let expected = b"8\nWRITE {}"
+  let mut received = b""
+  @async.with_timeout(3000) <| () => {
+    @async.with_task_group() <| group => {
+      group.spawn_bg(no_wait=true) <| () => {
+        server.serve(5, fd => {
+          let stream = @raw_fd.RawFdStream::RawFdStream(fd)
+          defer stream.close()
+          received = stream.read_exactly(expected.length())
+          stream.write(b"2\no") // Truncated reply.
+        })
+      }
+      assert_eq(exchange_control("WRITE {}", path~), None)
+      assert_eq(received, expected)
+    }
   }
 }
 

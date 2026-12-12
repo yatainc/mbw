@@ -10,14 +10,13 @@ fn write_text(j : Json, key : String) -> String? {
 ///|
 fn valid_write(j : Json, resolve : Bool) -> Bool {
   guard j is Object(fields) &&
-    write_text(j, "name") is Some(name) &&
+    j is { "op": String(op), "name": String(name), .. } &&
     !name.is_empty() else {
     return false
   }
-  let op = write_text(j, "op")
   // SSH keys are generated here, never imported. Allow metadata only, even
   // when a disallowed field is empty or null.
-  if op == Some("add") && j is { "type": Number(5, ..), .. } {
+  if op == "add" && j is { "type": Number(5, ..), .. } {
     return !resolve &&
       fields
       .iter()
@@ -30,41 +29,31 @@ fn valid_write(j : Json, resolve : Bool) -> Bool {
       })
   }
   for k, v in fields {
-    let valid = match k {
-      "op" | "name" | "folder" | "user" => v is String(_)
-      "ignorecase" => v is True || v is False
-      "uris" =>
-        op == Some("add") &&
-        v is Array(xs) &&
-        xs.iter().all(x => x is String(_))
-      "type" => v is Number(_, ..)
-      "password" | "notes" => !resolve && op != Some("remove") && v is String(_)
-      "revisionDate" | "id" =>
-        !resolve && op != Some("add") && v is String(s) && !s.is_empty()
-      _ => false
-    }
-    if !valid {
-      return false
+    match (k, v) {
+      ("op" | "name" | "folder" | "user", String(_))
+      | ("ignorecase", True | False)
+      | ("type", Number(_, ..)) => ()
+      ("uris", Array(xs)) if op == "add" && xs.iter().all(x => x is String(_)) =>
+        ()
+      ("password" | "notes", String(_)) if !resolve && op != "remove" => ()
+      ("revisionDate" | "id", String(s)) if !resolve &&
+        op != "add" &&
+        !s.is_empty() => ()
+      _ => return false
     }
   }
   match op {
-    Some("add") =>
-      !resolve &&
-      (
-        j is { "type": Number(1, ..), .. } ||
-        (
-          j is { "type": Number(2, ..), .. } &&
-          fields.get("password") is None &&
-          fields.get("user") is None &&
-          (fields.get("uris") is None || fields.get("uris") is Some(Array([])))
-        )
-      )
-    Some("edit") | Some("remove") =>
-      resolve ||
-      (
-        write_text(j, "revisionDate") is Some(_) &&
-        write_text(j, "id") is Some(_)
-      )
+    "add" if !resolve =>
+      match fields.get("type") {
+        Some(Number(1, ..)) => true
+        Some(Number(2, ..)) =>
+          !fields.contains("password") &&
+          !fields.contains("user") &&
+          fields.get("uris") is (None | Some(Array([])))
+        _ => false
+      }
+    "edit" | "remove" =>
+      resolve || (fields.contains("revisionDate") && fields.contains("id"))
     _ => false
   }
 }
@@ -144,8 +133,8 @@ async fn control_write(
   ) catch {
     _ => return "ERROR write: invalid vault keys"
   }
-  let existing = if op == "add" {
-    None
+  let (existing, target, metadata) : (Json?, String, Json) = if op == "add" {
+    (None, "new", Json::null())
   } else {
     let cipher = write_find_cipher(req, raw, keys) catch {
       _ => return "ERROR write: could not select a unique item; use its UUID"
@@ -153,10 +142,7 @@ async fn control_write(
     if cipher is { "edit": False, .. } {
       return "ERROR write: item is read-only"
     }
-    Some(cipher)
-  }
-  let (target, metadata) : (String, Json) = if existing is Some(c) {
-    guard c
+    guard cipher
       is { "id": String(id), "revisionDate": String(stamp), "type": kind, .. } &&
       !id.is_empty() &&
       !stamp.is_empty() else {
@@ -172,9 +158,7 @@ async fn control_write(
       k == kind) {
       return "ERROR write: selected item changed; start again"
     }
-    (id, { "id": id, "revisionDate": stamp, "type": kind })
-  } else {
-    ("new", Json::null())
+    (Some(cipher), id, { "id": id, "revisionDate": stamp, "type": kind })
   }
   if rt.policy.check("item:" + target, WriteItem) is RequireApproval(_) {
     let _ = rt.audit.record("-", op, "pending", "denied")
@@ -196,32 +180,35 @@ async fn control_write(
   }
   let online : WriteSnapshot = { ep, token, raw, keys, owner, }
   let result = online.submit(op, target, req, existing, current) catch {
-    @api.HttpError::Status(status) => {
-      if status == 401 && rt.access_token == Some(token) {
+    @api.HttpError::Status(401) => {
+      if rt.access_token == Some(token) {
         rt.access_token = None
       }
-      "ERROR write: server returned HTTP \{status}; sync before retrying"
+      Err("ERROR write: unauthorized; sync before retrying")
     }
-    _ => "ERROR write: result uncertain; sync before retrying"
+    @api.HttpError::Status(status) =>
+      Err("ERROR write: server returned HTTP \{status}; sync before retrying")
+    _ => Err("ERROR write: result uncertain; sync before retrying")
   }
-  let _ = rt.audit.record(
-    "-",
-    op,
-    "auto",
-    if !result.has_prefix("ERROR") {
-      "ok"
-    } else {
-      "error"
-    },
-  )
-  if result.has_prefix("ERROR") {
-    return result
+  let outcome = if result is Ok(_) { "ok" } else { "error" }
+  ignore(rt.audit.record("-", op, "auto", outcome))
+  let receipt = match result {
+    Ok(receipt) => receipt
+    Err(reason) => return reason
   }
   // Acknowledged remote writes are never replayed to repair a local snapshot.
-  guard current() && !control_sync(rt).has_prefix("ERROR") else {
-    return "ERROR write: server accepted change; local vault needs sync (do not resend)"
+  let synced = current() && !control_sync(rt).has_prefix("ERROR")
+  if receipt is Some(fields) {
+    if !synced {
+      fields["syncPending"] = Json::boolean(true)
+    }
+    return Json::object(fields).stringify()
   }
-  result
+  if synced {
+    "ok"
+  } else {
+    "ERROR write: server accepted change; local vault needs sync (do not resend)"
+  }
 }
 
 ///|
@@ -241,7 +228,7 @@ async fn WriteSnapshot::submit(
   req : Json,
   existing : Json?,
   current : () -> Bool,
-) -> String raise @api.HttpError {
+) -> Result[Map[String, Json]?, String] raise @api.HttpError {
   let { ep, token, keys, raw, owner, } = self
   let mut attempted = false
   try {
@@ -262,43 +249,33 @@ async fn WriteSnapshot::submit(
     if op == "remove" {
       attempted = true
       @api.trash_cipher(ep, token, target)
-    } else {
-      let stamp = @date.Moment::of_epoch(now_ms() / 1000L).to_iso_string()
-      let mut generated = None
-      let body = write_cipher_body(
-        req,
-        existing,
-        owner,
-        folder_id,
-        keys,
-        stamp,
-        on_public=pubkey => generated = Some(pubkey),
-      )
-      attempted = true
-      if op == "add" {
-        let created = @api.create_cipher(ep, token, body)
-        guard write_text(created, "id") is Some(id) &&
-          id.length() == 36 &&
-          sel_uuid(id) is Some(_) else {
-          fail("invalid create response")
-        }
-        let receipt : Json = match generated {
-          None => { "id": id }
-          Some(key) =>
-            {
-              "id": id,
-              "publicKey": key.to_line("").trim_end().to_owned(),
-              "fingerprint": key.fingerprint(),
-            }
-        }
-        return receipt.stringify()
-      }
-      ignore(@api.update_cipher(ep, token, target, body))
+      return Ok(None)
     }
-    "ok"
+    let stamp = @date.Moment::of_epoch(now_ms() / 1000L).to_iso_string()
+    let mut generated = None
+    let body = write_cipher_body(req, existing, owner, folder_id, keys, stamp, on_public=pubkey => {
+      generated = Some(pubkey)
+    })
+    attempted = true
+    if op == "edit" {
+      ignore(@api.update_cipher(ep, token, target, body))
+      return Ok(None)
+    }
+    let created = @api.create_cipher(ep, token, body)
+    guard write_text(created, "id") is Some(id) &&
+      id.length() == 36 &&
+      sel_uuid(id) is Some(_) else {
+      fail("invalid create response")
+    }
+    let receipt : Map[String, Json] = { "id": id }
+    if generated is Some(key) {
+      receipt["publicKey"] = Json::string(key.to_line("").trim_end().to_owned())
+      receipt["fingerprint"] = Json::string(key.fingerprint())
+    }
+    Ok(Some(receipt))
   } catch {
     @api.HttpError::Status(_) as e => raise e
-    _ if attempted => "ERROR write: result uncertain; sync before retrying"
-    _ => "ERROR write: cannot prepare mutation"
+    _ if attempted => Err("ERROR write: result uncertain; sync before retrying")
+    _ => Err("ERROR write: cannot prepare mutation")
   }
 }
