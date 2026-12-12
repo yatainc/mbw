@@ -26,6 +26,8 @@ jobs:
 
       - name: Protocol and OpenSSH transcripts
         run: |
+          nix develop -c moon run --target native host/smoke.mbtx
+          nix develop -c bash -c 'PATH="$PWD/_build/native/debug/build/cmd/mbw:$PATH" moon cram test -- cmd/mbw/item_cli.t'
           nix develop -c moon run --target native host/protocol_check.mbtx
           nix develop -c moon run --target native host/sign_verify.mbtx
 
@@ -34,7 +36,7 @@ jobs:
         run: |
           nix develop -c moon test --deny-warn
           nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --simulate-touchid --rbw
-          nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --totp
+          nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --totp --simulate-touchid
 
       # Hosted macOS runners cannot test hardware Touch ID.
       - name: Swift helper and LaunchAgent template
@@ -42,3 +44,16 @@ jobs:
         run: |
           swiftc -warnings-as-errors -O -o /tmp/mbw-se-helper cmd/mbw-se-helper/main.swift
           nix develop -c moon run --target native host/validate_plist.mbtx
+          nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- /tmp/mbw-se-helper --noninteractive
+          tar -C /tmp -czf "$RUNNER_TEMP/mbw-se-helper.tar.gz" mbw-se-helper
+          (cd "$RUNNER_TEMP" && shasum -a 256 mbw-se-helper.tar.gz > mbw-se-helper.sha256)
+
+      # Intended for manual on-device testing, not a signed/notarized release.
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: mbw-se-helper-${{ runner.arch }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/mbw-se-helper.tar.gz
+            ${{ runner.temp }}/mbw-se-helper.sha256
+          if-no-files-found: error
