@@ -65,14 +65,8 @@ async fn control_write(
   resolve~ : Bool,
 ) -> String {
   guard rt.active is Some(session) else { return "ERROR write: vault locked" }
-  guard !session.ssh_only else {
-    return "ERROR write: full vault unlock required"
-  }
-  guard rt.access_token is Some(token) else {
+  guard rt.access_token is Some(_) || rt.refresh_token is Some(_) else {
     return "ERROR write: run mbw login first"
-  }
-  guard !rt.writing && !rt.unlocking else {
-    return "ERROR write: vault operation in progress"
   }
   let req = @json.parse(payload, reject_duplicate_keys=true) catch {
     _ => return "ERROR write: invalid request"
@@ -80,59 +74,31 @@ async fn control_write(
   guard valid_write(req, resolve) && write_text(req, "op") is Some(op) else {
     return "ERROR write: invalid request"
   }
-  rt.writing = true
-  defer {
-    rt.writing = false
+  let mut revision = rt.revision
+  let (token, raw) = match online_snapshot(rt, "write") {
+    Ok(pair) => pair
+    Err(reason) => return reason
   }
-  // Invalidate any older sync response before preparing a mutation.
-  if !resolve {
-    rt.revision += 1UL
-  }
-  let revision = rt.revision
   let current = () => {
     rt.check_timeout()
-    rt.running &&
-    !rt.unlocking &&
-    rt.revision == revision &&
-    rt.access_token == Some(token)
+    rt.running && rt.revision == revision && rt.access_token == Some(token)
   }
   let ep = endpoints_of(rt.config)
-  let raw = @api.sync_raw(ep, token) catch {
-    @api.HttpError::Status(401) => {
-      if rt.access_token == Some(token) {
-        rt.access_token = None
-      }
-      return "ERROR write: run mbw login again"
-    }
-    _ => return "ERROR write: could not read current vault"
-  }
   guard current() else { return "ERROR write: session changed" }
   guard raw is { "profile": profile, .. } &&
     write_text(profile, "id") is Some(owner) &&
     !owner.is_empty() else {
     return "ERROR write: invalid server profile"
   }
-  let sync = @api.parse_sync(raw) catch {
+  let sync = full_sync(raw) catch {
     _ => return "ERROR write: invalid server snapshot"
   }
-  if !same_protected_key(session.snapshot.profile.key, sync.profile.key) {
-    rt.unlocking = true
-    defer {
-      rt.unlocking = false
-    }
-    rt.lock()
-    if rt.touchid_cache is Some(_) && !rt.erase_touchid() {
-      return "ERROR write: protected key changed; could not remove enrollment"
-    }
-    return "ERROR write: protected key changed; password unlock required"
+  if publish_sync(rt, session, sync) is Err(reason) {
+    return "ERROR write: " + reason
   }
-  let keys = @vault.unlock_with_user_key(
-    session.vault_keys.user_key,
-    sync.profile.private_key,
-    sync.profile.organizations,
-  ) catch {
-    _ => return "ERROR write: invalid vault keys"
-  }
+  revision = rt.revision
+  guard rt.active is Some(fresh) else { return "ERROR write: vault locked" }
+  let keys = fresh.vault_keys
   let (existing, target, metadata) : (Json?, String, Json) = if op == "add" {
     (None, "new", Json::null())
   } else {
@@ -172,18 +138,14 @@ async fn control_write(
     write_text(req, "notes") is None {
     return "ok"
   }
-  if op == "remove" && existing is Some({ "type": Number(5, ..), .. }) {
-    // On a lost HTTP response or a process restart the deleted key must not remain signable.
-    if !retire_signing_item(rt, session, target) {
-      return "ERROR write: could not retire local signing key; no deletion sent"
-    }
+  // A crash after submission must not resurrect the pre-edit/pre-trash item.
+  if existing is Some(_) && !retire_cached_item(rt, fresh, target) {
+    return "ERROR write: could not retire local item; no change sent"
   }
   let online : WriteSnapshot = { ep, token, raw, keys, owner, }
   let result = online.submit(op, target, req, existing, current) catch {
     @api.HttpError::Status(401) => {
-      if rt.access_token == Some(token) {
-        rt.access_token = None
-      }
+      rt.access_token = None
       Err("ERROR write: unauthorized; sync before retrying")
     }
     @api.HttpError::Status(status) =>

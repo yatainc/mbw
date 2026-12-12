@@ -14,68 +14,100 @@ pub async fn handle_agent_control(
   match cmd {
     "PING" => "pong"
     "STATUS" => control_status(rt)
-    "LOGIN" => control_login(rt, rest, None)
-    "LOGIN_TOTP" | "UNLOCK_TOTP" | "TOUCHID_SETUP_TOTP" => {
-      guard parse_auth_reply(rest) is Some((password, code)) else {
-        return "ERROR authentication: invalid TOTP request"
-      }
-      if cmd == "LOGIN_TOTP" {
-        control_login(rt, password, Some(code))
-      } else {
-        control_unlock(
-          rt,
-          password,
-          Some(code),
-          enroll=cmd == "TOUCHID_SETUP_TOTP",
-        )
-      }
+    "LOCK" => {
+      rt.lock()
+      "ok"
     }
-    "LOCK" =>
-      if rt.unlocking {
-        "ERROR lock: vault operation in progress"
-      } else {
-        rt.lock()
-        "ok"
-      }
-    "TOUCHID_REMOVE" => control_remove_touchid(rt)
-    "UNLOCK" => control_unlock(rt, rest, None, enroll=false)
-    "TOUCHID_SETUP" => control_unlock(rt, rest, None, enroll=true)
-    "TOUCHID_UNLOCK" => control_unlock_touchid(rt)
     "TOUCHID_AVAILABLE" =>
-      if rt.touchid_cache is Some(_) {
+      if rt.enrollment_error is Some(reason) {
+        "ERROR " + reason
+      } else if rt.touchid_cache is Some(_) {
         "yes"
       } else {
         "no"
       }
     "ITEM_LIST" | "ITEM_GET" =>
       control_item_read(rt, rest, list=cmd == "ITEM_LIST")
-    "SYNC" if rt.writing => "ERROR sync: vault write in progress"
-    "SYNC" => control_sync(rt)
-    "WRITE" | "WRITE_RESOLVE" =>
-      control_write(rt, rest, resolve=cmd == "WRITE_RESOLVE")
-    "STOP" if rt.unlocking => "ERROR stop: vault operation in progress"
     "STOP" => {
-      rt.lock()
-      rt.access_token = None
-      rt.remembered = None
+      rt.lock_and_forget_login()
       rt.running = false
       "ok"
     }
+    "LOGIN"
+    | "UNLOCK"
+    | "TOUCHID_SETUP"
+    | "LOGIN_TOTP"
+    | "UNLOCK_TOTP"
+    | "TOUCHID_SETUP_TOTP" => {
+      let (password, code) = if cmd.has_suffix("_TOTP") {
+        guard parse_auth_reply(rest) is Some((password, code)) else {
+          return "ERROR authentication: invalid TOTP request"
+        }
+        (password, Some(code))
+      } else {
+        (rest, None)
+      }
+      if cmd is ("LOGIN" | "LOGIN_TOTP") {
+        rt.exclusive("ERROR login: authentication already in progress", () => {
+          control_login(rt, password, code)
+        })
+      } else {
+        rt.exclusive("ERROR unlock: already in progress", () => {
+          control_unlock(
+            rt,
+            password,
+            code,
+            enroll=cmd is ("TOUCHID_SETUP" | "TOUCHID_SETUP_TOTP"),
+          )
+        })
+      }
+    }
+    "TOUCHID_UNLOCK" =>
+      rt.exclusive("ERROR unlock: already in progress", () => {
+        control_unlock_touchid(rt)
+      })
+    "TOUCHID_REMOVE" =>
+      rt.exclusive("ERROR remove: vault operation in progress", () => {
+        control_remove_touchid(rt)
+      })
+    "SYNC" =>
+      rt.exclusive("ERROR sync: vault write in progress", () => control_sync(rt))
+    "WRITE" | "WRITE_RESOLVE" =>
+      rt.exclusive("ERROR write: vault operation in progress", () => {
+        control_write(rt, rest, resolve=cmd == "WRITE_RESOLVE")
+      })
     _ => "ERROR unknown command"
   }
+}
+
+///|
+/// Only the outer command owns the operation. A write's follow-up sync runs
+/// under the same guard. LOCK/STOP stay outside it and invalidate the revision.
+async fn AgentRuntime::exclusive(
+  self : AgentRuntime,
+  busy_error : String,
+  run : async () -> String,
+) -> String {
+  guard !self.busy else { return busy_error }
+  self.busy = true
+  defer {
+    self.busy = false
+  }
+  run()
 }
 
 ///|
 fn control_status(rt : AgentRuntime) -> String {
   let vault = match rt.active {
     None => "locked"
-    Some(session) => {
-      let scope = if session.ssh_only { " (SSH only)" } else { "" }
-      "unlocked \{session.ssh_keys.length()} keys \{session.snapshot.cipher_entries.length()} items\{scope}"
-    }
+    Some(session) =>
+      "unlocked \{session.ssh_keys.length()} keys \{session.snapshot.cipher_entries.length()} items"
   }
   let auth = if rt.access_token is Some(_) {
     "logged in"
+  } else if rt.refresh_token is Some(_) &&
+    (rt.active is Some(_) || rt.touchid_cache is None) {
+    "not logged in (refresh available)"
   } else {
     "not logged in"
   }
@@ -83,7 +115,9 @@ fn control_status(rt : AgentRuntime) -> String {
     Some(time) => "\{time} (Unix ms)"
     None => "never"
   }
-  let touchid = if rt.touchid_cache is Some(_) {
+  let touchid = if rt.enrollment_error is Some(reason) {
+    reason
+  } else if rt.touchid_cache is Some(_) {
     "enrolled"
   } else {
     "not enrolled"
@@ -122,6 +156,13 @@ fn AuthFailure::response(self : AuthFailure, operation : String) -> String {
 }
 
 ///|
+fn forget_remembered(rt : AgentRuntime) -> Bool {
+  rt.remembered = None
+  rt.remember_known = true
+  rt.cache_kek is None || rt.persist_active()
+}
+
+///|
 async fn authenticate(
   rt : AgentRuntime,
   password : String,
@@ -133,22 +174,20 @@ async fn authenticate(
   }
   let endpoints = endpoints_of(cfg)
 
+  let revision = rt.revision
   let prelogin = @api.prelogin(endpoints, cfg.email) catch {
     _ => return Err(Rejected("prelogin failed (check base_url and network)"))
   }
 
+  guard revision == rt.revision else { return Err(Rejected("session changed")) }
   let kdf : @kdf.Kdf = if prelogin.kdf == 0 {
     @kdf.Pbkdf2Sha256(prelogin.kdf_iterations)
   } else {
-    let memory = match prelogin.kdf_memory {
-      Some(m) => m
-      None => 64
-    }
-    let parallelism = match prelogin.kdf_parallelism {
-      Some(p) => p
-      None => 4
-    }
-    @kdf.Argon2id(prelogin.kdf_iterations, memory, parallelism)
+    @kdf.Argon2id(
+      prelogin.kdf_iterations,
+      prelogin.kdf_memory.unwrap_or(64),
+      prelogin.kdf_parallelism.unwrap_or(4),
+    )
   }
   let keys = @kdf.derive_keys(cfg.email, password, kdf) catch {
     _ => return Err(Rejected("KDF failed"))
@@ -160,33 +199,38 @@ async fn authenticate(
     endpoints,
     cfg.email,
     auth_hash_b64,
-    "mbw-agent",
+    DEVICE_ID,
     totp?=code,
     remembered?,
   ) catch {
-    @api.HttpError::TotpRequired => {
-      rt.remembered = None
-      return Err(
-        if code is None {
-          Challenge
-        } else {
-          Rejected("authenticator code rejected")
-        },
-      )
-    }
-    @api.HttpError::UnsupportedTwoFactor => {
-      rt.remembered = None
-      return Err(
-        Rejected("server requires an unsupported two-step login method"),
-      )
+    _ if revision != rt.revision => return Err(Rejected("session changed"))
+    @api.HttpError::TotpRequired
+    | @api.HttpError::UnsupportedTwoFactor as challenge => {
+      // A challenge without a device token says nothing about one still sealed on disk.
+      if remembered is Some(_) && !forget_remembered(rt) {
+        return Err(Rejected("could not update cached credentials"))
+      }
+      if challenge is @api.HttpError::UnsupportedTwoFactor {
+        return Err(
+          Rejected("server requires an unsupported two-step login method"),
+        )
+      }
+      if code is Some(_) {
+        return Err(Rejected("authenticator code rejected"))
+      }
+      return Err(Challenge)
     }
     @api.HttpError::Status(status) =>
       return Err(Rejected("login failed (HTTP \{status})"))
     _ => return Err(Rejected("login failed"))
   }
+  guard revision == rt.revision else { return Err(Rejected("session changed")) }
   if token.two_factor_token is Some(value) && !value.is_empty() {
     rt.remembered = Some(value)
+    rt.remember_known = true
   }
+  rt.refresh_known = true
+  rt.refresh_token = Some(token.refresh_token)
   Ok((keys, token.access_token))
 }
 
@@ -196,15 +240,11 @@ async fn control_login(
   password : String,
   code : String?,
 ) -> String {
-  if rt.unlocking {
-    return "ERROR login: authentication already in progress"
-  }
-  rt.unlocking = true
-  defer {
-    rt.unlocking = false
-  }
   match authenticate(rt, password, code) {
     Ok((_, token)) if rt.running => {
+      if rt.cache_kek is Some(_) && !rt.persist_active() {
+        return "ERROR login: could not save credentials"
+      }
       rt.access_token = Some(token)
       "ok"
     }
@@ -220,21 +260,51 @@ async fn control_unlock(
   code : String?,
   enroll~ : Bool,
 ) -> String {
-  if rt.unlocking {
-    return "ERROR unlock: already in progress"
+  if enroll && rt.enrollment_error is Some(reason) {
+    return "ERROR enroll: " + reason
   }
-  rt.unlocking = true
-  defer {
-    rt.unlocking = false
-  }
+  let revision = rt.revision
   let (keys, token) = match authenticate(rt, password, code) {
     Ok(result) => result
     Err(reason) => return reason.response("unlock")
   }
-  let sync = @api.sync(endpoints_of(rt.config), token) catch {
+  let sync = full_sync(@api.sync_raw(endpoints_of(rt.config), token)) catch {
     _ => return "ERROR unlock: sync failed"
   }
 
+  guard revision == rt.revision else { return "ERROR unlock: session changed" }
+  finish_unlock(rt, sync, keys, token, enroll~, wrap=(kek, scope) => {
+    @biometry.se_wrap(kek, scope~)
+  })
+}
+
+///|
+async fn finish_unlock(
+  rt : AgentRuntime,
+  sync : @api.SyncData,
+  keys : @kdf.AccountKeys,
+  token : String,
+  enroll~ : Bool,
+  wrap~ : async (Bytes, String) -> String?,
+) -> String {
+  let revision = rt.revision
+  if rt.touchid_cache is Some(cache) &&
+    cache.marker !=
+    protected_key_marker(cache.binding + protected_key_marker(sync.profile.key)) {
+    rt.lock()
+    if !rt.erase_touchid() {
+      return "ERROR unlock: old Touch ID registration could not be fully removed"
+    }
+    return "ERROR unlock: protected key changed; password unlock required"
+  }
+  // LOCK cancels activation, not changes already observed before wrapping.
+  // Only invalidate the original enrollment, never a successful replacement.
+  let prior = rt.touchid_cache
+  defer (if prior is Some(old) &&
+    rt.touchid_cache is Some(current) &&
+    physical_equal(old, current) {
+    ignore(rt.discard_stale_cache(sync))
+  })
   let stretched : @vault.KeySet = {
     enc_key: keys.enc_key,
     mac_key: keys.mac_key,
@@ -249,53 +319,37 @@ async fn control_unlock(
     Malformed(msg) => return "ERROR unlock: vault malformed: \{msg}"
   }
 
-  if !enroll &&
+  let wrapped = if !enroll &&
     rt.touchid_cache is Some(cache) &&
-    !same_protected_key(cache.snapshot.profile.key, sync.profile.key) {
-    rt.lock()
-    if !rt.erase_touchid() {
-      return "ERROR unlock: old Touch ID registration could not be fully removed"
-    }
-  }
-  let wrapped = if enroll {
+    rt.cache_kek is Some(kek) {
+    Some((kek, cache.wrapped_kek))
+  } else if enroll || rt.touchid_cache is Some(_) {
     guard rt.touchid_scope() is Some(scope) else {
       return "ERROR enroll: no private storage"
     }
-    rt.lock()
-    if !rt.erase_touchid() {
-      return "ERROR enroll: could not clear the prior Secure Enclave registration"
+    let kek = @moonseed.bytes(64, @system.source) catch {
+      _ => return "ERROR enroll: key generation failed"
     }
-    let user_key = vault_keys.user_key
-    guard @biometry.se_wrap(user_key.enc_key + user_key.mac_key, scope~)
-      is Some(value) else {
-      ignore(rt.erase_touchid())
+    guard wrap(kek, scope) is Some(value) else {
       return "ERROR enroll: Secure Enclave wrap failed"
     }
-    Some(value)
+    Some((kek, value))
   } else {
-    rt.touchid_cache.map(cache => cache.wrapped_user_key)
+    None
   }
-  let (session, response) = match
-    prepare_session(sync, vault_keys, ssh_only=false) {
+  guard revision == rt.revision else { return "ERROR unlock: session changed" }
+  let (session, response) = match prepare_session(sync, vault_keys) {
     Ok(result) => result
-    Err(reason) => {
-      if enroll {
-        ignore(rt.erase_touchid())
-      }
-      return reason
-    }
+    Err(reason) => return reason
   }
   let synced_at = now_ms()
-  if wrapped is Some(wrapped_user_key) {
-    let cache = { wrapped_user_key, snapshot: signing_snapshot(sync), }
-    if !rt.save_touchid(cache, synced_at) {
+  if wrapped is Some((kek, blob)) {
+    if !rt.save_cache(session, kek, blob, synced_at) {
       session.sealing_key.wipe()
-      if enroll {
-        ignore(rt.erase_touchid())
-      }
+      rt.lock()
       return "ERROR unlock: could not save Touch ID registration"
     }
-    rt.touchid_cache = Some(cache)
+    rt.cache_kek = Some(kek)
   }
   rt.access_token = Some(token)
   rt.last_sync = Some(synced_at)
@@ -305,8 +359,8 @@ async fn control_unlock(
 
 ///|
 async fn control_unlock_touchid(rt : AgentRuntime) -> String {
-  if rt.unlocking {
-    return "ERROR unlock: already in progress"
+  if rt.enrollment_error is Some(reason) {
+    return "ERROR Touch ID: " + reason
   }
   if rt.active is Some(_) {
     return "ERROR Touch ID: vault already unlocked"
@@ -314,48 +368,46 @@ async fn control_unlock_touchid(rt : AgentRuntime) -> String {
   guard rt.touchid_cache is Some(cache) else {
     return "ERROR Touch ID: not enrolled; use password unlock"
   }
-  rt.unlocking = true
-  defer {
-    rt.unlocking = false
-  }
+  let revision = rt.revision
   guard rt.touchid_scope() is Some(scope) &&
-    @biometry.se_unwrap(cache.wrapped_user_key, scope~) is Some(raw_key) else {
+    @biometry.se_unwrap(cache.wrapped_kek, scope~) is Some(kek) else {
     return "ERROR Touch ID: authentication failed; use password unlock"
   }
-  let profile = cache.snapshot.profile
-  let vault_keys : @vault.VaultKeys = try {
-    let user_key = @vault.keyset_from_bytes(raw_key)
-    if profile.organizations.is_empty() {
-      { user_key, private_key: b"", org_keys: {}, }
-    } else {
-      @vault.unlock_with_user_key(
-        user_key,
-        profile.private_key,
-        profile.organizations,
-      )
-    }
-  } catch {
-    _ => return "ERROR Touch ID: vault unlock failed; use password unlock"
+  guard revision == rt.revision else { return "ERROR unlock: session changed" }
+  let (content, snapshot, vault_keys) = open_cache(rt, scope, cache, kek) catch {
+    _ =>
+      return "ERROR Touch ID: cache authentication failed; use password unlock"
   }
-  match prepare_session(cache.snapshot, vault_keys, ssh_only=true) {
-    Ok((session, response)) => {
-      rt.activate(session)
-      response
-    }
-    Err(reason) => reason
+  let (session, response) = match prepare_session(snapshot, vault_keys) {
+    Ok(result) => result
+    Err(reason) => return reason
   }
+  // A login or revocation since startup takes precedence over the sealed copy.
+  if !rt.refresh_known {
+    rt.refresh_token = content.refresh
+  }
+  if !rt.remember_known {
+    rt.remembered = content.remembered
+  }
+  let changed = rt.refresh_token != content.refresh ||
+    rt.remembered != content.remembered
+  if changed &&
+    !rt.save_cache(session, kek, cache.wrapped_kek, content.synced_at) {
+    session.sealing_key.wipe()
+    return "ERROR Touch ID: could not persist current credentials"
+  }
+  rt.cache_kek = Some(kek)
+  rt.last_sync = Some(content.synced_at)
+  rt.activate(session)
+  response
 }
 
 ///|
-async fn control_remove_touchid(rt : AgentRuntime) -> String {
-  if rt.unlocking {
-    return "ERROR remove: vault operation in progress"
+fn control_remove_touchid(rt : AgentRuntime) -> String {
+  rt.lock_and_forget_login()
+  if rt.enrollment_error is Some(reason) {
+    return "ERROR remove: " + reason
   }
-  rt.unlocking = true
-  defer {
-    rt.unlocking = false
-  }
-  rt.lock()
   if rt.erase_touchid() {
     "ok"
   } else {
@@ -367,7 +419,6 @@ async fn control_remove_touchid(rt : AgentRuntime) -> String {
 fn prepare_session(
   sync : @api.SyncData,
   vault_keys : @vault.VaultKeys,
-  ssh_only~ : Bool,
 ) -> Result[(VaultSession, String), String] {
   let sealing_key = SessionKeys::generate() catch {
     _ => return Err("ERROR unlock: session key generation failed")
@@ -383,7 +434,6 @@ fn prepare_session(
       {
         snapshot: sync,
         vault_keys,
-        ssh_only,
         sealing_key,
         ssh_keys,
         unlocked_at: now_ms(),
@@ -400,76 +450,110 @@ fn AgentRuntime::activate(self : AgentRuntime, session : VaultSession) -> Unit {
 }
 
 ///|
-async fn control_sync(rt : AgentRuntime) -> String {
-  guard rt.access_token is Some(token) else {
-    return "ERROR sync: run mbw login first"
+fn reject_online(rt : AgentRuntime, operation : String) -> String {
+  rt.access_token = None
+  rt.refresh_token = None
+  rt.refresh_known = true
+  if rt.cache_kek is Some(_) && !rt.persist_active() {
+    return "ERROR " +
+      operation +
+      ": could not persist revocation; run mbw login again"
   }
-  let revision = rt.revision
-  let sync = @api.sync(endpoints_of(rt.config), token) catch {
-    @api.HttpError::Status(401) => {
-      if rt.access_token == Some(token) {
-        rt.access_token = None
-      }
-      return "ERROR sync: run mbw login again"
-    }
-    _ => return "ERROR sync: failed"
-  }
-  if !rt.running ||
-    rt.unlocking ||
-    rt.revision != revision ||
-    rt.access_token != Some(token) {
-    return "ERROR sync: session changed"
-  }
-  rt.unlocking = true
-  defer {
-    rt.unlocking = false
-  }
-  if rt.touchid_cache is Some(cache) &&
-    !same_protected_key(cache.snapshot.profile.key, sync.profile.key) {
-    rt.lock()
-    if !rt.erase_touchid() {
-      return "ERROR sync: old Touch ID registration could not be fully removed"
-    }
-    return "ERROR sync: protected key changed; password unlock required"
-  }
-  let status = if rt.active is Some(session) {
-    apply_sync(rt, session.snapshot, session.sealing_key, sync)
-  } else {
-    rt.last_sync = Some(now_ms())
-    rt.revision += 1UL
-    "ok"
-  }
-  if !status.has_prefix("ERROR") && rt.touchid_cache is Some(cache) {
-    let refreshed = { ..cache, snapshot: signing_snapshot(sync), }
-    if !rt.save_touchid(refreshed, now_ms()) {
-      if !rt.erase_touchid() {
-        return "ERROR sync: could not update or remove Touch ID registration"
-      }
-      return "ERROR sync: could not update Touch ID registration; it was removed"
-    }
-    rt.touchid_cache = Some(refreshed)
-  }
-  status
+  "ERROR " + operation + ": run mbw login again"
 }
 
 ///|
-fn apply_sync(
+/// Called with exclusive network-operation ownership. A refreshed access token is
+/// not published or used for a mutation until any rotation is durably committed.
+async fn online_access(
   rt : AgentRuntime,
-  previous : @api.SyncData,
-  sealing_key : SessionKeys,
+  operation : String,
+) -> Result[String, String] {
+  if rt.access_token is Some(token) {
+    return Ok(token)
+  }
+  guard rt.refresh_token is Some(refresh) else {
+    return Err("ERROR " + operation + ": run mbw login first")
+  }
+  let revision = rt.revision
+  let grant = @api.refresh_session(endpoints_of(rt.config), refresh) catch {
+    _ if rt.revision != revision =>
+      return Err("ERROR " + operation + ": session changed")
+    @api.HttpError::RefreshRejected => return Err(reject_online(rt, operation))
+    // A gateway can also return 401. Only invalid_grant confirms revocation.
+    @api.HttpError::Status(401) =>
+      return Err(
+        "ERROR " + operation + ": check server access or run mbw login again",
+      )
+    _ => return Err("ERROR " + operation + ": could not refresh server session")
+  }
+  guard rt.revision == revision else {
+    return Err("ERROR " + operation + ": session changed")
+  }
+  if grant.refresh_token is Some(next) {
+    rt.refresh_token = Some(next)
+    rt.refresh_known = true
+    if !rt.persist_active() {
+      rt.refresh_token = None
+      return Err(
+        "ERROR " +
+        operation +
+        ": could not persist refresh rotation; run mbw login again",
+      )
+    }
+  }
+  rt.access_token = Some(grant.access_token)
+  Ok(grant.access_token)
+}
+
+///|
+async fn control_sync(rt : AgentRuntime) -> String {
+  if rt.touchid_cache is Some(_) && rt.active is None {
+    return "ERROR sync: unlock before updating the protected cache"
+  }
+  let revision = rt.revision
+  let (_, raw) = match online_snapshot(rt, "sync") {
+    Ok(pair) => pair
+    Err(reason) => return reason
+  }
+  let sync = full_sync(raw) catch { _ => return "ERROR sync: failed" }
+  guard revision == rt.revision else { return "ERROR sync: session changed" }
+  if rt.active is Some(session) {
+    return match publish_sync(rt, session, sync) {
+      Ok(response) => response
+      Err(reason) => "ERROR sync: " + reason
+    }
+  }
+  rt.last_sync = Some(now_ms())
+  rt.revision += 1UL
+  "ok"
+}
+
+///|
+fn publish_sync(
+  rt : AgentRuntime,
+  session : VaultSession,
   sync : @api.SyncData,
-) -> String {
-  // An offline re-unlock can reuse the snapshot, but always gets a fresh sealing key.
+) -> Result[String, String] {
+  // A re-unlock may reuse the snapshot, but never the session. Reject stale
+  // work before it can update or discard the current enrollment.
   guard rt.running &&
     rt.active is Some(current) &&
-    physical_equal(previous, current.snapshot) &&
-    physical_equal(sealing_key, current.sealing_key) else {
-    return "ERROR sync: session changed"
+    physical_equal(current, session) else {
+    return Err("session changed")
   }
-  if !same_protected_key(previous.profile.key, sync.profile.key) {
-    rt.touchid_cache = None
+  if !same_protected_key(current.snapshot.profile.key, sync.profile.key) {
     rt.lock()
-    return "ERROR sync: protected key changed; password unlock required"
+    if !rt.erase_touchid() {
+      return Err("could not remove stale Touch ID registration")
+    }
+    return Err("protected key changed; password unlock required")
+  }
+  fn failed(reason : String) -> Result[String, String] {
+    guard rt.discard_stale_cache(sync) else {
+      return Err("could not remove stale registration")
+    }
+    Err(reason)
   }
   let profile = sync.profile
   let refreshed_keys = @vault.unlock_with_user_key(
@@ -477,21 +561,25 @@ fn apply_sync(
     profile.private_key,
     profile.organizations,
   ) catch {
-    _ => return "ERROR sync: invalid vault keys"
+    _ => return failed("invalid vault keys")
   }
-  let (ssh_keys, warnings) = prepare_ssh_keys(sync, refreshed_keys, sealing_key) catch {
-    _ => return "ERROR sync: key sealing failed"
+  let (ssh_keys, warnings) = prepare_ssh_keys(
+    sync,
+    refreshed_keys,
+    current.sealing_key,
+  ) catch {
+    _ => return failed("key sealing failed")
   }
   rt.active = Some({
     ..current,
     snapshot: sync,
     vault_keys: refreshed_keys,
-    ssh_only: false,
     ssh_keys,
   })
-  rt.last_sync = Some(@env.now().reinterpret_as_int64())
+  rt.last_sync = Some(now_ms())
   rt.revision += 1UL
-  warnings
+  guard rt.persist_active() else { return failed("could not save local vault") }
+  Ok(warnings)
 }
 
 ///|

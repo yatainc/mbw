@@ -174,6 +174,8 @@ async fn certificates(work : String) -> String {
 struct FixtureServer {
   url : String
   trust : @tls.TrustedRoot
+  pause : Array[String]
+  unpause : Array[String]
 }
 
 ///|
@@ -233,6 +235,8 @@ async fn start_vault(
   }
   let scheme = if ca is Some(_) { "https" } else { "http" }
   let host = if ca is Some(_) { "localhost" } else { "127.0.0.1" }
+  let mut pause = []
+  let mut unpause = []
   let port = if docker {
     let name = "mbw-e2e-" + @hex.encode(@moonseed.bytes(8, @system.source))
     let args = ["run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::80"]
@@ -247,6 +251,8 @@ async fn start_vault(
     // Register cleanup before starting: a failed/timed out Docker client can still create the container.
     cleanup_command(group, "docker", ["rm", "-f", name])
     run_quiet("docker", args)
+    pause = ["docker", "pause", name]
+    unpause = ["docker", "unpause", name]
     let binding = run("docker", ["port", name, "80/tcp"])
     guard binding.split_once(":") is Some(("127.0.0.1", port)) else {
       fail("Vaultwarden container did not bind to loopback")
@@ -262,7 +268,7 @@ async fn start_vault(
     settings["ROCKET_ADDRESS"] = "127.0.0.1"
     settings["ROCKET_PORT"] = "0"
     let log_output = @process.redirect_to_file(log, permission=0o600)
-    let _ = @process.spawn(
+    let child = @process.spawn(
       group,
       "vaultwarden",
       [],
@@ -273,6 +279,8 @@ async fn start_vault(
       cwd=work,
       no_wait=true,
     )
+    pause = ["kill", "-STOP", child.pid.to_string()]
+    unpause = ["kill", "-CONT", child.pid.to_string()]
     let prefix = "Rocket has launched from \{scheme}://127.0.0.1:"
     wait_for(
       () => {
@@ -288,6 +296,8 @@ async fn start_vault(
   }
   let server : FixtureServer = {
     url: "\{scheme}://\{host}:\{port}",
+    pause,
+    unpause,
     trust: match ca {
       Some(path) => @tls.CustomPemFile(path)
       None => @tls.SystemRoot
@@ -528,7 +538,7 @@ struct Options {
 ///|
 fn usage() -> Unit {
   println(
-    "usage: moon run --target native host/vault_cli_e2e.mbtx -- [--docker] [--tls] [--totp | [--launchd] [--rbw] [--simulate-touchid | --helper <path>]]",
+    "usage: moon run --target native host/vault_cli_e2e.mbtx -- [--docker] [--tls] [--totp [--simulate-touchid] | [--launchd] [--rbw] [--simulate-touchid | --helper <path>]]",
   )
 }
 
@@ -574,10 +584,9 @@ fn options(args : ArrayView[String]) -> Options raise {
     simulate: flags.contains("--simulate-touchid"),
     helper,
   }
-  if opts.totp &&
-    (opts.rbw || opts.simulate || opts.launchd || opts.helper is Some(_)) {
+  if opts.totp && (opts.rbw || opts.launchd || opts.helper is Some(_)) {
     fail(
-      "--totp runs a separate password-auth scenario; combine only with --docker/--tls",
+      "--totp runs a separate password-auth scenario; combine only with --docker/--tls/--simulate-touchid",
     )
   }
   if opts.simulate && opts.helper is Some(_) {
@@ -930,7 +939,8 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   }
   environment["HOME"] = work
   environment["SSH_AUTH_SOCK"] = ssh
-  let cancel = if opts.simulate {
+  // The TOTP scenario also checks protected remember-token recovery without a GUI.
+  let cancel = if opts.simulate || opts.totp {
     let helper = fixture_executable(work, "se_helper_fixture")
     environment["MBW_SE_HELPER"] = helper
     Some(helper + ".cancel")
@@ -979,6 +989,23 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
       println("Approve Touch ID when asked to create the E2E test key.")
     }
     verify_vault(agent, work, vault, enroll)
+    if rbw is Some(profile) {
+      // Revoking all sessions below invalidates rbw's independent login too.
+      run_quiet("rbw", ["sync"], environment=profile)
+      assert_true(
+        run("rbw", ["get", vault.login_id], environment=profile) ==
+        "fixture rotated password",
+      )
+      run_quiet(
+        "rbw",
+        ["get", "fixture writable note"],
+        environment=profile,
+        ok=false,
+      )
+      println(
+        "rbw: independently decrypted the edited login; trashed note not found",
+      )
+    }
   }
   if opts.launchd {
     let job = launch_job(group, work, agent, trusted)
@@ -987,6 +1014,8 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
     check_restart(agent, job, work)
     if enroll {
       verify_retained_touchid(agent, work, cancel, vault)
+      check_restart(agent, job, work)
+      verify_revoked(agent, work, vault)
       check_restart(agent, job, work)
     }
     agent.assert_not_enrolled()
@@ -1002,29 +1031,20 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
         server.url,
         email="different-fixture-account@example.com",
       )
-      agent.with_direct(trusted, () => agent.assert_not_enrolled())
+      agent.with_direct(trusted, () => {
+        let status = agent.cli(["status"])
+        assert_true(status.has_prefix("locked") && status.contains("mismatched"))
+        let refusal = agent.interactive_unlock(ok=false)
+        assert_true(refusal.contains("mismatched") && !refusal.contains("Master password:"))
+        assert_true(agent.cli(["status"]).has_prefix("locked"))
+      })
       agent.write_config(server.url)
       agent.with_direct(trusted, () => {
         verify_retained_touchid(agent, work, cancel, vault)
       })
+      agent.with_direct(trusted, () => verify_revoked(agent, work, vault))
       agent.with_direct(trusted, () => agent.assert_not_enrolled())
     }
-  }
-  if rbw is Some(profile) {
-    run_quiet("rbw", ["sync"], environment=profile)
-    assert_true(
-      run("rbw", ["get", vault.login_id], environment=profile) ==
-      "fixture rotated password",
-    )
-    run_quiet(
-      "rbw",
-      ["get", "fixture writable note"],
-      environment=profile,
-      ok=false,
-    )
-    println(
-      "rbw: independently decrypted the edited login; trashed note not found",
-    )
   }
   run_quiet(host_tool("ssh-add"), ["-l"], environment~, ok=false)
   println(
@@ -1181,8 +1201,40 @@ async fn verify_authenticator(
       environment=agent.environment,
     )
   })
+  {
+    agent.with_direct(trusted, () => {
+      let step = fresh_step(@env.now() / 30000UL)
+      assert_true(
+        agent
+        .prompt(["touchid", "enable"], [
+          ("Master password: ", PASSWORD),
+          ("Authenticator code: ", @otp.hotp(secret, step)),
+        ])
+        .contains("unlocked"),
+      )
+    })
+    agent.with_direct(trusted, () => {
+      verify_envelope(agent, vault, true, totp=true)
+      reject("unlock") // remembered credential stays sealed until OS unlock
+      assert_true(agent.interactive_unlock().contains("unlocked"))
+      assert_true(agent.cli(["sync"]) == "synced")
+      assert_true(agent.cli(["lock"]) == "locked")
+      let password_env = agent.environment.copy()
+      password_env["MBW_PASSWORD"] = PASSWORD
+      let grant = command(agent.cli, ["unlock"], environment=password_env)
+      guard grant.exit_code == 0 && grant.stdout_text().has_prefix("unlocked") else {
+        fail(
+          "password grant did not reuse the protected remember token after OS unlock",
+        )
+      }
+      assert_true(agent.cli(["touchid", "disable"]) == "locked")
+      agent.assert_not_enrolled()
+      assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
+      reject("unlock")
+    })
+  }
   println(
-    "Authenticator E2E: PASS — challenged login/unlock, rejection without a terminal and with wrong code, same-agent remembered auth, fresh challenge after restart, verified SSH signatures",
+    "Authenticator E2E: PASS — challenged login/unlock, rejection without a terminal and with wrong code, fresh challenge without enrollment, protected remember-token recovery after restart, verified SSH signatures, and credential removal on disable",
   )
 }
 
@@ -1293,7 +1345,11 @@ async fn verify_vault(
   verify_git_signature(work, environment)
   assert_true(agent.cli(["lock"]) == "locked")
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
-  assert_true(agent.cli(["sync"]) == "synced")
+  if enroll {
+    assert_true(agent.cli(["sync"], ok=false).contains("unlock"))
+  } else {
+    assert_true(agent.cli(["sync"]) == "synced")
+  }
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
   if enroll {
     assert_true(agent.cli(["status"]).contains("touchid: enrolled"))
@@ -1861,6 +1917,81 @@ async fn verify_git_signature(
 }
 
 ///|
+async fn verify_envelope(
+  agent : Agent,
+  vault : FixtureVault,
+  fake : Bool,
+  totp~ : Bool = false,
+) -> Unit {
+  let path = @fs.realpath(agent.control + ".touchid")
+  let saved = @fs.read_text(path)
+  let record = @json.parse(saved, reject_duplicate_keys=true)
+  guard record
+    is {
+      "version": Number(2, ..),
+      "wrapped_kek": String(wrapped),
+      "envelope": String(_) as envelope,
+      ..
+    } else {
+    fail("expected protected v2 enrollment")
+  }
+  for
+    forbidden in [
+      PASSWORD,
+      vault.auth,
+      vault.token,
+      vault.login_id,
+      vault.folder_id,
+      @base64.encode(vault.user_key),
+      @hex.encode(vault.user_key),
+      "BEGIN OPENSSH PRIVATE KEY",
+      "fixture rotated password",
+      "mbw-e2e-note",
+      "fixture line 1",
+      "cipher_entries",
+      "\"refresh\"",
+      "\"remembered\"",
+      "refresh_token",
+      "access_token",
+      "TwoFactorToken",
+      "\"eyJ",
+    ] {
+    if saved.contains(forbidden) {
+      fail("enrollment contains unprotected fixture data")
+    }
+  }
+  if fake {
+    // Only the simulated helper is opened for inspection, never prompt real hardware here.
+    let scope = @hex.encode(@sha2.hash(@utf8.encode(path)))
+    let result = command(agent.environment["MBW_SE_HELPER"], [
+      "unwrap", wrapped, scope,
+    ])
+    let kek = result.stdout_binary()
+    assert_true(
+      result.exit_code == 0 && kek.length() == 64 && kek != vault.user_key,
+    )
+    assert_true(!saved.contains(@base64.encode(kek)))
+    let payload = @json.parse(@utf8.decode(plain(kek, envelope)))
+    guard payload
+      is { "user_key": String(user_key), "refresh": String(refresh), .. } &&
+      user_key == @base64.encode(vault.user_key) &&
+      !refresh.is_empty() &&
+      !saved.contains(refresh) else {
+      fail(
+        "sealed payload does not protect the fixture key and refresh credential",
+      )
+    }
+    if totp {
+      guard payload is { "remembered": String(device), .. } &&
+        !device.is_empty() &&
+        !saved.contains(device) else {
+        fail("missing protected remembered credential")
+      }
+    }
+  }
+}
+
+///|
 async fn verify_retained_touchid(
   agent : Agent,
   work : String,
@@ -1870,27 +2001,14 @@ async fn verify_retained_touchid(
   let ssh_add = host_tool("ssh-add")
   let public_file = work + "/fixture_ssh_key.pub"
   let environment = agent.environment
-  assert_true(agent.cli(["status"]).contains("touchid: enrolled"))
-  let saved = @fs.read_text(agent.control + ".touchid")
-  assert_true(
-    !saved.contains(PASSWORD) && !saved.contains("BEGIN OPENSSH PRIVATE KEY"),
-  )
-  let enrollment = @json.parse(saved)
-  guard enrollment
-    is {
-      "cache": {
-        "snapshot": {
-          "profile": { "key": String(marker), .. },
-          "cipher_entries": Array(ciphers),
-          ..
-        },
-        ..
-      },
-      ..
-    } else {
-    fail("invalid signing enrollment shape")
+  let locked = agent.cli(["status"])
+  guard locked.has_prefix("locked; server: not logged in;") &&
+    locked.split_once("last sync: ") is Some((_, saved)) && saved.has_suffix("(Unix ms); touchid: enrolled") else {
+    fail("expected a locked enrollment with a saved sync time")
   }
-  assert_true(marker.has_prefix("sha256:") && ciphers.length() == 1)
+  verify_envelope(agent, vault, cancel is Some(_))
+  let note = ["item", "get", "mbw-e2e-note", "--fields", "note", "--reveal"]
+  let contents = "fixture line 1\n\nfixture line 3"
   if cancel is Some(marker) {
     @fs.write_text(marker, "")
   } else {
@@ -1899,47 +2017,102 @@ async fn verify_retained_touchid(
   assert_true(
     agent.interactive_unlock(ok=false).contains("authentication failed"),
   )
-  assert_true(agent.cli(["status"]).has_prefix("locked"))
+  assert_true(agent.cli(["status"]) == locked)
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  assert_true(agent.cli(note, ok=false).contains("locked"))
   if cancel is Some(marker) {
     @fs.remove(marker)
   } else {
     println("Approve the next E2E Touch ID unlock prompt.")
   }
-  assert_true(agent.interactive_unlock().contains("unlocked"))
-  assert_true(agent.cli(["status"]).contains("SSH only"))
-  assert_true(
-    agent
-    .cli(
-      ["item", "get", "mbw-e2e-note", "--fields", "note", "--reveal"],
-      ok=false,
+  {
+    let server = vault.server
+    run_quiet(server.pause[0], server.pause[1:].to_owned())
+    defer @async.protect_from_cancel(() => {
+      run_quiet(server.unpause[0], server.unpause[1:].to_owned())
+    })
+    assert_true(agent.interactive_unlock().contains("unlocked"))
+    let offline = agent.cli(["status"])
+    assert_true(offline.contains("server: not logged in (refresh available)") && offline.has_suffix(saved))
+    assert_true(agent.cli(note) == contents)
+    assert_true(
+      agent.cli([
+        "item",
+        "get",
+        vault.login_id,
+        "--fields",
+        "password",
+        "--reveal",
+      ]) ==
+      "fixture rotated password",
     )
-    .contains("full vault unlock required"),
-  )
-  agent.reject_write(vault, "full vault unlock required")
-  assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
-  run_quiet(ssh_add, ["-T", public_file], environment~)
-  verify_git_signature(work, environment)
-  assert_true(agent.cli(["login"], password=PASSWORD) == "logged in")
-  assert_true(agent.cli(["status"]).contains("SSH only"))
-  agent.reject_write(vault, "full vault unlock required")
-  assert_true(agent.cli(["sync"]) == "synced")
-  assert_true(!agent.cli(["status"]).contains("SSH only"))
+    let step = @env.now() / 30000UL
+    let otp = agent.cli(["item", "get", vault.login_id, "--otp"])
+    // The fixture seed JBSWY3DP is base32 for Hello; allow a step boundary.
+    assert_true(
+      otp == @otp.hotp(b"Hello", step) ||
+      otp == @otp.hotp(b"Hello", @env.now() / 30000UL),
+    )
+    run_quiet(ssh_add, ["-T", public_file], environment~)
+    verify_git_signature(work, environment)
+  }
+  // The write is the first HTTP operation since restart: it must authenticate
+  // with refresh before attempting the mutation. The dedicated TOTP case also
+  // starts with sync as its first HTTP operation.
   assert_true(
     agent.cli(["item", "delete", "mbw-e2e-ssh-key", "--yes"]) == "trashed",
   )
+  assert_true(agent.cli(["sync"]) == "synced")
   run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
-  if cancel is Some(_) {
-    assert_true(agent.cli(["lock"]) == "locked")
-    assert_true(agent.interactive_unlock().contains("unlocked"))
-    run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
-  }
+  ignore(
+    vault.server.request(
+      Post,
+      "/api/accounts/security-stamp",
+      body=({ "masterPasswordHash": vault.auth } : Json).stringify(),
+      token=vault.token,
+    ),
+  )
+}
+
+///|
+/// Revocation happened before this restart: there is no cached access token.
+async fn verify_revoked(
+  agent : Agent,
+  work : String,
+  vault : FixtureVault,
+) -> Unit {
+  let note = ["item", "get", "mbw-e2e-note", "--fields", "note", "--reveal"]
+  let contents = "fixture line 1\n\nfixture line 3"
+  println("Unlock the revoked fixture locally to check its saved snapshot.")
+  assert_true(agent.interactive_unlock().contains("unlocked"))
+  assert_true(agent.cli(note) == contents)
+  // A deleted signing key stays unavailable even after re-opening the cache.
+  run_quiet(
+    host_tool("ssh-add"),
+    ["-T", work + "/fixture_ssh_key.pub"],
+    environment=agent.environment,
+    ok=false,
+  )
+  assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
+  assert_true(
+    agent
+    .cli(["item", "delete", vault.login_id, "--yes"], ok=false)
+    .contains("mbw login"),
+  )
+  assert_true(agent.cli(note) == contents)
   assert_true(agent.cli(["touchid", "disable"]) == "locked")
+  assert_true(agent.cli(["sync"], ok=false).contains("mbw login"))
+  assert_true(agent.cli(note, ok=false).contains("locked"))
   assert_true(!@fs.exists(agent.control + ".touchid"))
   agent.assert_not_enrolled()
-  run_quiet(ssh_add, ["-T", public_file], environment~, ok=false)
+  run_quiet(
+    host_tool("ssh-add"),
+    ["-T", work + "/fixture_ssh_key.pub"],
+    environment=agent.environment,
+    ok=false,
+  )
   println(
-    "Touch ID: restarted locked, unlocked for signing, and removed enrollment",
+    "Protected vault: cancelled unlock denied, offline reads and signing, passwordless online sync/write, revocation and disable verified",
   )
 }
 
@@ -1969,18 +2142,5 @@ async fn main {
   run_quiet("moon", ["build", "cmd/mbw", "cmd/mbw-agent", "--target", "native"])
   let work = run("mktemp", ["-d", "/tmp/mbwe2e-XXXXXXXX"])
   defer @fs.remove(work, recursive=true, allow_missing=true)
-  if opts.helper is Some(path) {
-    let helper = @fs.realpath(path)
-    let enrollment = @fs.realpath(work) + "/.config/mbw/control.sock.touchid"
-    let scope = @hex.encode(@sha2.hash(@utf8.encode(enrollment)))
-    println("If interrupted, run this test helper with `reset \{scope}`.")
-    errdefer @async.protect_from_cancel(() => {
-      run_quiet(helper, ["reset", scope], timeout=65000) catch {
-        _ => println("CTK cleanup not verified; retry `reset \{scope}`.")
-      }
-    })
-    @async.with_task_group(group => check(group, work, opts))
-  } else {
-    @async.with_task_group(group => check(group, work, opts))
-  }
+  @async.with_task_group(group => check(group, work, opts))
 }

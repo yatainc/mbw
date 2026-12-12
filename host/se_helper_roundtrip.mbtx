@@ -11,7 +11,6 @@ import {
 ----
 
 ///|
-/// Interactive check. Use a helper compiled with -D MBW_SE_TEST.
 async fn invoke(
   helper : String,
   args : Array[String],
@@ -43,63 +42,77 @@ async fn invoke(
 }
 
 ///|
-async fn verify(helper : String, scope : String, data : Bytes) -> Unit raise {
-  guard invoke(helper, ["wrap", scope], data[:63].to_owned()).exit_code != 0 &&
-    invoke(helper, ["wrap", scope], data + b"\x00").exit_code != 0 &&
-    invoke(helper, ["wrap", "unexpected-argv"], data).exit_code != 0 else {
-    fail("helper accepted invalid input")
-  }
-  println("Approve Touch ID to create the isolated test key.")
-  let wrapped = invoke(helper, ["wrap", scope], data)
-  guard wrapped.exit_code == 0 else { fail("Secure Enclave wrap failed") }
-  let ciphertext = wrapped.stdout_text().trim().to_owned()
-  guard !ciphertext.is_empty() else { fail("helper did not return ciphertext") }
-  println("Cancel the Touch ID prompt for the negative check.")
-  let cancelled = invoke(helper, ["unwrap", ciphertext, scope], b"")
-  guard cancelled.exit_code != 0 && cancelled.stdout_binary().is_empty() else {
-    fail("cancelled unwrap returned plaintext or succeeded")
-  }
-  println("Approve Touch ID for the positive check.")
-  let opened = invoke(helper, ["unwrap", ciphertext, scope], b"")
-  guard opened.exit_code == 0 && opened.stdout_binary() == data else {
-    fail("approved unwrap did not match the fixture")
-  }
-  println("Approve removal if prompted.")
-  guard invoke(helper, ["reset", scope], b"").exit_code == 0 else {
-    fail("could not remove the test key")
-  }
-  let removed = invoke(helper, ["unwrap", ciphertext, scope], b"")
-  guard removed.exit_code != 0 && removed.stdout_binary().is_empty() else {
-    fail("unwrap succeeded after key removal")
+async fn reject(helper : String, args : Array[String], data : Bytes) -> Unit {
+  let r = invoke(helper, args, data)
+  guard r.exit_code != 0 && r.stdout_binary().is_empty() else {
+    fail("expected rejection with empty stdout")
   }
 }
 
 ///|
 async fn main {
-  guard @env.args()[:] is [_, helper] else {
-    println(
-      "usage: moon run --target native host/se_helper_roundtrip.mbtx -- <test-helper>",
-    )
-    @env.exit(2)
+  let args = @env.args()
+  guard args.length() >= 2 else {
+    fail("expected <wrap-helper> [--unwrap-helper B] [--noninteractive]")
   }
-  let helper = @fs.realpath(helper)
-  let scope = @hex.encode(@moonseed.bytes(32, @system.source))
-  println("If interrupted, run this helper with `reset \{scope}`.")
-  let passed = try {
-    verify(helper, scope, @moonseed.bytes(64, @system.source))
-    true
-  } catch {
-    err => {
-      println("Secure Enclave verification failed: \{err}")
-      false
+  let a = @fs.realpath(args[1])
+  let mut b = a
+  let mut noninteractive = false
+  let mut i = 2
+  while i < args.length() {
+    match args[i] {
+      "--unwrap-helper" if i + 1 < args.length() => {
+        b = @fs.realpath(args[i + 1])
+        i += 2
+      }
+      "--noninteractive" => {
+        noninteractive = true
+        i += 1
+      }
+      _ => fail("unknown option or missing helper path")
     }
   }
-  let cleaned = @async.protect_from_cancel(() => {
-    invoke(helper, ["reset", scope], b"").exit_code == 0
-  })
-  guard passed && cleaned else {
-    if !cleaned { println("Cleanup not verified; retry `reset \{scope}`.") }
-    @env.exit(1)
+  let scope = @hex.encode(@moonseed.bytes(32, @system.source))
+  let fixture = @moonseed.bytes(64, @system.source)
+  reject(a, ["wrap", scope], fixture[:63].to_owned())
+  reject(a, ["wrap", scope], fixture + b"\x00")
+  reject(a, ["wrap", "invalid-scope"], fixture)
+  reject(b, ["unwrap", "e30=", "invalid-scope"], b"")
+  reject(b, ["unwrap", "e30=", scope], b"")
+  reject(b, ["reset", ""], b"")
+  let reset = invoke(b, ["reset", scope], b"")
+  guard reset.exit_code == 0 && reset.stdout_binary().is_empty() else {
+    fail("reset failed")
   }
-  println("Secure Enclave test: approval, cancellation, and key removal verified")
+  if noninteractive {
+    println(
+      "PASS: malformed requests and stateless reset (no authentication requested)",
+    )
+    return
+  }
+  let wrapped = invoke(a, ["wrap", scope], fixture)
+  guard wrapped.exit_code == 0 else { fail("Secure Enclave wrap failed") }
+  let envelope = wrapped.stdout_text().trim().to_owned()
+  println("Checking missing and mismatched scopes: neither should prompt.")
+  reject(b, ["unwrap", envelope], b"")
+  reject(
+    b,
+    ["unwrap", envelope, @hex.encode(@moonseed.bytes(32, @system.source))],
+    b"",
+  )
+  println("Cancel the authentication dialog now.")
+  reject(b, ["unwrap", envelope, scope], b"")
+  for
+    auth in [
+      "Touch ID", "Mac account password (choose the password option; do not touch the sensor)",
+    ] {
+    println("Authenticate with \{auth}. Cancel if unavailable.")
+    let opened = invoke(b, ["unwrap", envelope, scope], b"")
+    guard opened.exit_code == 0 && opened.stdout_binary() == fixture else {
+      fail("unwrap with \{auth} did not return the original fixture")
+    }
+  }
+  println(
+    "PASS: cancellation and two exact round trips. Operator must confirm which methods were used.",
+  )
 }

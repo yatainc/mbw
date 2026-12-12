@@ -32,9 +32,16 @@ fn test_session(rt : AgentRuntime) -> VaultSession raise {
     raw: Json::null(),
   }
   let vault_keys = @vault.unlock_with_user_key(user_key, profile.private_key, [])
-  let cache = { wrapped_user_key: "fixture ciphertext", snapshot, }
-  guard prepare_session(snapshot, vault_keys, ssh_only=false)
-    is Ok((prepared, "ok")) else {
+  let cache : TouchIdCache = {
+    version: 2,
+    wrapped_kek: "fixture wrapped key",
+    envelope: "fixture ciphertext",
+    binding: "fixture binding",
+    marker: "fixture marker",
+    snapshot_binding: "fixture snapshot binding",
+    synced_at: 0L,
+  }
+  guard prepare_session(snapshot, vault_keys) is Ok((prepared, "ok")) else {
     fail("could not prepare vault session")
   }
   rt.access_token = Some("fixture token")
@@ -178,23 +185,73 @@ fn test_sign_request(key_blob : Bytes) -> Bytes {
 }
 
 ///|
+test "daemon: an unreadable SSH entry does not hide valid keys or expose entry contents" {
+  let rt = test_runtime()
+  let session = test_session(rt)
+  let user = session.vault_keys.user_key
+  let (public, encrypted) = @keys.generate_vault_ed25519(
+    user.enc_key,
+    user.mac_key,
+  )
+  let sync = full_sync({
+    "profile": {
+      "key": session.snapshot.profile.key,
+      "privateKey": session.snapshot.profile.private_key,
+    },
+    "ciphers": [
+      { "id": "missing", "name": "fixture", "type": 5 },
+      {
+        "id": "valid",
+        "name": "fixture",
+        "type": 5,
+        "sshKey": { "privateKey": encrypted.serialize() },
+      },
+      {
+        "id": "broken",
+        "name": "fixture",
+        "type": 5,
+        "sshKey": { "privateKey": "not-an-encstring" },
+      },
+      { "id": "note", "name": "fixture", "type": 2 },
+    ],
+  })
+  let (keys, message) = prepare_ssh_keys(
+    sync,
+    session.vault_keys,
+    session.sealing_key,
+  )
+  assert_eq(keys.length(), 1)
+  assert_true(keys[0].blob == public.to_blob())
+  assert_eq(
+    message, "ok\nwarning: missing: no private key\nwarning: broken: decryption failed",
+  )
+  // Removing a note from the local snapshot must not decrypt and reseal SSH keys.
+  let fresh = { ..session, snapshot: sync, ssh_keys: keys, }
+  rt.touchid_cache = None
+  rt.active = Some(fresh)
+  assert_true(retire_cached_item(rt, fresh, "note"))
+  guard rt.active is Some(pruned) else { fail("lost session") }
+  assert_true(physical_equal(pruned.ssh_keys[0], keys[0]))
+  assert_true(retire_cached_item(rt, pruned, "valid"))
+  assert_true(handle_agent_request(rt, b"\x0b") is @msg.IdentitiesAnswer([]))
+}
+
+///|
 test "daemon: online SYNC refreshes the snapshot without replacing the seal key or deadline" {
   let rt = test_runtime()
   let previous = test_session(rt)
+  rt.touchid_cache = None
   let next : @api.SyncData = {
     profile: previous.snapshot.profile,
     cipher_entries: [],
     raw: Json::null(),
   }
-  assert_eq(apply_sync(rt, previous.snapshot, previous.sealing_key, next), "ok")
+  assert_eq(publish_sync(rt, previous, next), Ok("ok"))
   guard rt.active is Some(current) else { fail("missing session after sync") }
   assert_true(physical_equal(current.snapshot, next))
   assert_true(physical_equal(current.sealing_key, previous.sealing_key))
   assert_eq(current.unlocked_at, previous.unlocked_at)
-  assert_eq(
-    apply_sync(rt, previous.snapshot, previous.sealing_key, next),
-    "ERROR sync: session changed",
-  )
+  assert_eq(publish_sync(rt, previous, next), Err("session changed"))
 }
 
 ///|
@@ -202,7 +259,7 @@ test "daemon: stale online SYNC cannot publish into an offline re-unlock of the 
   let rt = test_runtime()
   let online = test_session(rt)
   rt.lock()
-  guard prepare_session(online.snapshot, online.vault_keys, ssh_only=true)
+  guard prepare_session(online.snapshot, online.vault_keys)
     is Ok((prepared, "ok")) else {
     fail("could not prepare offline session")
   }
@@ -212,15 +269,12 @@ test "daemon: stale online SYNC cannot publish into an offline re-unlock of the 
     ..online.snapshot,
     profile: { ..online.snapshot.profile, key: "rotated", },
   }
-  assert_eq(
-    apply_sync(rt, online.snapshot, online.sealing_key, sync),
-    "ERROR sync: session changed",
-  )
+  assert_eq(publish_sync(rt, online, sync), Err("session changed"))
+  assert_true(rt.touchid_cache is Some(_))
   assert_true(
     rt.active is Some(current) &&
     physical_equal(current.sealing_key, offline.sealing_key),
   )
-  assert_true(offline.ssh_only)
 }
 
 ///|
@@ -232,8 +286,8 @@ test "daemon: SYNC with a rotated protected key locks and forgets the enrollment
     profile: { ..session.snapshot.profile, key: "rotated", },
   }
   assert_eq(
-    apply_sync(rt, session.snapshot, session.sealing_key, sync),
-    "ERROR sync: protected key changed; password unlock required",
+    publish_sync(rt, session, sync),
+    Err("protected key changed; password unlock required"),
   )
   assert_true(rt.active is None)
   assert_true(rt.touchid_cache is None)

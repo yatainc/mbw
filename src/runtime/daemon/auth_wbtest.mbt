@@ -126,6 +126,15 @@ async test "daemon: typed challenges only; one grant per request, no fallback or
         attempt(rt, "LOGIN_TOTP" + reply, "0", "012345", 200, success),
         "ok",
       )
+      assert_true(
+        attempt(rt, "LOGIN fixture", "5", "fixture-device", 400, unsupported).contains(
+          "unsupported",
+        ),
+      )
+      assert_eq(
+        attempt(rt, "LOGIN fixture", "", "", 400, challenge),
+        "TOTP_REQUIRED",
+      )
       assert_eq(
         attempt(AgentRuntime::new(cfg), "LOGIN fixture", "", "", 400, challenge),
         "TOTP_REQUIRED",

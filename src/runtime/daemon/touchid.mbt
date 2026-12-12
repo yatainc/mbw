@@ -1,11 +1,22 @@
 ///|
+const CACHE_VERSION = 2
+
+///|
+const DEVICE_ID = "mbw-agent"
+
+///|
 #derive(ToJson, FromJson)
-priv struct Enrollment {
+priv struct CacheContent {
   version : Int32
   server : String
   email : String
+  device : String
+  scope : String
   synced_at : Int64
-  cache : TouchIdCache
+  user_key : String
+  snapshot : Json
+  refresh : String?
+  remembered : String?
 }
 
 ///|
@@ -24,49 +35,160 @@ fn same_protected_key(previous : String, incoming : String) -> Bool {
 }
 
 ///|
-fn signing_snapshot(snapshot : @api.SyncData) -> @api.SyncData {
-  let ciphers : Array[@api.SyncCipherEntry] = snapshot.cipher_entries
-    .filter(c => c.cipher_type == 5 && c.ssh_private_key is Some(_))
-    .map(c => {
-      id: c.id,
-      name: "",
-      cipher_type: 5,
-      organization_id: c.organization_id,
-      key: c.key,
-      login_username: None,
-      login_password: None,
-      login_totp: None,
-      note: None,
-      ssh_private_key: c.ssh_private_key,
-      ssh_public_key: None,
-      ssh_fingerprint: None,
-    })
-  let orgs = snapshot.profile.organizations.filter(org => {
-    ciphers.any(c => c.organization_id == Some(org.0))
-  })
-  {
-    profile: {
-      // Keep a rotation marker, not the value encrypted under the password-derived key.
-      key: protected_key_marker(snapshot.profile.key),
-      private_key: if orgs.is_empty() {
-        ""
-      } else {
-        snapshot.profile.private_key
-      },
-      organizations: orgs,
-    },
-    cipher_entries: ciphers,
-    raw: Json::null(),
-  }
-}
-
-///|
 fn AgentRuntime::touchid_scope(self : AgentRuntime) -> String? {
   self.touchid_path.map(path => @hex.encode(@kdf.protected_key_digest(path)))
 }
 
 ///|
-/// Call after acquiring the control listener so the directory and enrollment have one owner.
+fn AgentRuntime::binding(self : AgentRuntime, scope : String) -> String {
+  protected_key_marker(
+    ToJson::to_json([
+      "mbw-cache-v\{CACHE_VERSION}",
+      self.config.base_url,
+      self.config.email,
+      DEVICE_ID,
+      scope,
+    ]).stringify(),
+  )
+}
+
+///|
+/// Preserve unknown server fields, without retaining a password-verification artifact.
+fn cache_snapshot(snapshot : @api.SyncData) -> Json raise {
+  guard snapshot.raw is Object(fields) else { fail("missing snapshot") }
+  let replacements : Map[String, String] = Map([])
+  for field in ["profile", "Profile"] {
+    if fields.get(field) is Some(Object(profile)) {
+      for key in ["key", "Key"] {
+        if profile.get(key) is Some(String(value)) &&
+          !value.is_empty() &&
+          !value.has_prefix("sha256:") {
+          replacements[value] = protected_key_marker(value)
+        }
+      }
+    }
+  }
+  // A server extension may repeat the protected key under another field.
+  // Redact exact aliases too, without dropping the rest of that extension.
+  // Stabilize the snapshot digest during redaction. Array order is significant.
+  fn normalize(j : Json) -> Json {
+    match j {
+      String(value) => replacements.get(value).map(Json::string).unwrap_or(j)
+      Array(values) => Json::array(values.map(normalize))
+      Object(obj) => {
+        let keys = obj.keys().to_array()
+        keys.sort()
+        let out = Map([])
+        for k in keys {
+          out[k] = normalize(obj[k])
+        }
+        Json::object(out)
+      }
+      _ => j
+    }
+  }
+  normalize(snapshot.raw)
+}
+
+///|
+fn full_sync(raw : Json) -> @api.SyncData raise {
+  let parsed = @api.parse_sync(raw)
+  { ..parsed, raw, }
+}
+
+///|
+fn seal_cache(
+  rt : AgentRuntime,
+  scope : String,
+  kek : Bytes,
+  wrapped : String,
+  sync : @api.SyncData,
+  user_key : @vault.KeySet,
+  synced_at : Int64,
+) -> TouchIdCache raise {
+  let keys = @vault.keyset_from_bytes(kek)
+  let content : CacheContent = {
+    version: CACHE_VERSION,
+    server: rt.config.base_url,
+    email: rt.config.email,
+    device: DEVICE_ID,
+    scope,
+    synced_at,
+    snapshot: cache_snapshot(sync),
+    user_key: @base64.encode(user_key.enc_key + user_key.mac_key),
+    refresh: rt.refresh_token,
+    remembered: rt.remembered,
+  }
+  let envelope = @encstring.encrypt_symmetric(
+    keys.enc_key,
+    keys.mac_key,
+    @encstring.random_iv(),
+    @utf8.encode(ToJson::to_json(content).stringify()),
+  ).serialize()
+  let binding = rt.binding(scope)
+  let marker = if sync.profile.key.has_prefix("sha256:") {
+    sync.profile.key
+  } else {
+    protected_key_marker(sync.profile.key)
+  }
+  {
+    version: CACHE_VERSION,
+    binding,
+    wrapped_kek: wrapped,
+    envelope,
+    marker: protected_key_marker(binding + marker),
+    synced_at,
+    snapshot_binding: protected_key_marker(
+      binding + content.snapshot.stringify(),
+    ),
+  }
+}
+
+///|
+fn open_cache(
+  rt : AgentRuntime,
+  scope : String,
+  cache : TouchIdCache,
+  kek : Bytes,
+) -> (CacheContent, @api.SyncData, @vault.VaultKeys) raise {
+  let keys = @vault.keyset_from_bytes(kek)
+  let plaintext = @encstring.EncString::parse(cache.envelope).decrypt_symmetric(
+    keys.enc_key,
+    keys.mac_key,
+  )
+  let content : CacheContent = @json.from_json(
+    @json.parse(@utf8.decode(plaintext), reject_duplicate_keys=true),
+  )
+  guard content.version == CACHE_VERSION &&
+    cache.version == CACHE_VERSION &&
+    content.scope == scope &&
+    content.server == rt.config.base_url &&
+    content.email == rt.config.email &&
+    content.device == DEVICE_ID &&
+    cache.binding == rt.binding(scope) &&
+    content.synced_at == cache.synced_at &&
+    cache.snapshot_binding ==
+    protected_key_marker(cache.binding + content.snapshot.stringify()) else {
+    fail("binding mismatch")
+  }
+  let sync = full_sync(content.snapshot)
+  guard sync.profile.key.has_prefix("sha256:") &&
+    cache.marker == protected_key_marker(cache.binding + sync.profile.key) else {
+    fail("profile mismatch")
+  }
+  let user = @vault.keyset_from_bytes(@base64.decode(content.user_key))
+  let vault = @vault.unlock_with_user_key(
+    user,
+    sync.profile.private_key,
+    sync.profile.organizations,
+  )
+  (content, sync, vault)
+}
+
+///|
+let legacy_error = "legacy Touch ID registration; use the old CLI to run mbw touchid disable first"
+
+///|
 pub async fn AgentRuntime::load_touchid(
   self : AgentRuntime,
   control_socket : String,
@@ -74,68 +196,146 @@ pub async fn AgentRuntime::load_touchid(
   let socket = @fs.realpath(control_socket) catch { _ => return }
   let path = socket + ".touchid"
   self.touchid_path = Some(path)
-  let record : Enrollment = try {
-    guard @fs.kind(path, follow_symlink=false) is @fs.Regular &&
-      @fs.file_size(path) <= 16 * 1024 * 1024 else {
+  let bytes = @utf8.encode(path)
+  let data = cache_read(bytes, bytes.length())
+  if data.is_empty() {
+    return
+  }
+  self.enrollment_error = Some(
+    "invalid, unsafe, or mismatched Touch ID registration",
+  )
+  try {
+    let j = @json.parse(@utf8.decode(data), reject_duplicate_keys=true)
+    if j is { "version": Number(1, ..), .. } {
+      self.enrollment_error = Some(legacy_error)
       return
     }
-    @fs.chmod(path, 0o600)
-    @json.from_json(
-      @json.parse(@fs.read_text(path), reject_duplicate_keys=true),
-    )
+    let cache : TouchIdCache = @json.from_json(j)
+    guard cache.version == CACHE_VERSION &&
+      self.touchid_scope() is Some(scope) &&
+      cache.binding == self.binding(scope) else {
+      return
+    }
+    self.touchid_cache = Some(cache)
+    self.last_sync = Some(cache.synced_at)
+    self.enrollment_error = None
   } catch {
-    _ => return
-  }
-  if record.version == 1 &&
-    record.server == self.config.base_url &&
-    record.email == self.config.email {
-    self.touchid_cache = Some(record.cache)
-    self.last_sync = Some(record.synced_at)
+    _ => ()
   }
 }
 
 ///|
-async fn AgentRuntime::save_touchid(
+fn AgentRuntime::change_cache(
   self : AgentRuntime,
-  cache : TouchIdCache,
+  next : TouchIdCache?,
+) -> Bool {
+  guard self.touchid_path is Some(path) && self.enrollment_error is None else {
+    return false
+  }
+  let bytes = @utf8.encode(path)
+  let disk = cache_read(bytes, bytes.length())
+  let matches = match self.touchid_cache {
+    Some(cache) =>
+      try
+        @json.parse(@utf8.decode(disk), reject_duplicate_keys=true) ==
+        ToJson::to_json(cache)
+      catch {
+        _ => false
+      }
+    None => disk.is_empty()
+  }
+  if !matches {
+    self.enrollment_error = Some(
+      "Touch ID registration changed on disk; restart the agent",
+    )
+    return false
+  }
+  // Keep the native create/replace/unlink convention at the storage boundary.
+  let (mode, data) = match next {
+    None => (2, b"")
+    Some(cache) => {
+      let mode = if self.touchid_cache is None { 0 } else { 1 }
+      (mode, @utf8.encode(ToJson::to_json(cache).stringify()))
+    }
+  }
+  let result = cache_change(bytes, bytes.length(), data, data.length(), mode)
+  if result < 0 {
+    self.enrollment_error = Some(
+      "registration durability uncertain; restart the agent",
+    )
+  }
+  guard result == 1 else { return false }
+  self.touchid_cache = next
+  true
+}
+
+///|
+fn AgentRuntime::save_cache(
+  self : AgentRuntime,
+  session : VaultSession,
+  kek : Bytes,
+  wrapped : String,
   synced_at : Int64,
 ) -> Bool {
-  guard self.touchid_path is Some(path) else { return false }
-  let record : Enrollment = {
-    version: 1,
-    server: self.config.base_url,
-    email: self.config.email,
+  guard self.touchid_scope() is Some(scope) else { return false }
+  let cache = seal_cache(
+    self,
+    scope,
+    kek,
+    wrapped,
+    session.snapshot,
+    session.vault_keys.user_key,
     synced_at,
-    cache,
+  ) catch {
+    _ => return false
   }
-  let temp = path + "." + @hex.encode(@moonseed.bytes(12, @system.source))
-  try {
-    let file = @fs.create(temp, allow_existing=false, permission=0o600)
-    defer @fs.remove(temp, allow_missing=true)
-    defer file.close()
-    file.write(@utf8.encode(ToJson::to_json(record).stringify()))
-    file.sync()
-    @fs.rename(temp, path, replace=true)
-    true
-  } catch {
-    _ => false
-  }
+  self.change_cache(Some(cache))
 }
 
 ///|
-async fn AgentRuntime::erase_touchid(self : AgentRuntime) -> Bool {
-  self.touchid_cache = None
-  guard self.touchid_path is Some(path) && self.touchid_scope() is Some(scope) else {
+fn AgentRuntime::persist_active(self : AgentRuntime) -> Bool {
+  guard self.touchid_cache is Some(cache) else { return true }
+  guard self.active is Some(session) && self.cache_kek is Some(kek) else {
+    return false
+  }
+  self.save_cache(
+    session,
+    kek,
+    cache.wrapped_kek,
+    self.last_sync.unwrap_or(now_ms()),
+  )
+}
+
+///|
+// A failed publication does not revoke an unchanged snapshot. An observed change
+// must not reappear via an old offline enrollment, even if the update failed.
+fn AgentRuntime::discard_stale_cache(
+  self : AgentRuntime,
+  sync : @api.SyncData,
+) -> Bool {
+  guard self.touchid_cache is Some(old) else { return true }
+  let same = try
+    old.snapshot_binding ==
+    protected_key_marker(old.binding + cache_snapshot(sync).stringify())
+  catch {
+    _ => false
+  }
+  if same {
     return true
   }
-  @async.protect_from_cancel(() => {
-    let key_removed = @biometry.se_reset(scope)
-    let file_removed = try {
-      @fs.remove(path, allow_missing=true)
-      true
-    } catch {
-      _ => false
-    }
-    key_removed && file_removed
-  })
+  self.lock()
+  self.erase_touchid()
+}
+
+///|
+fn AgentRuntime::erase_touchid(self : AgentRuntime) -> Bool {
+  self.cache_kek = None
+  guard self.enrollment_error is None else { return false }
+  if self.touchid_path is Some(_) && !self.change_cache(None) {
+    self.enrollment_error = Some("could not remove Touch ID registration")
+    self.touchid_cache = None
+    return false
+  }
+  self.touchid_cache = None
+  true
 }

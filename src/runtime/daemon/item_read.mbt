@@ -25,9 +25,6 @@ fn control_item_read(
   list~ : Bool,
 ) -> String {
   guard rt.active is Some(session) else { return "ERROR vault locked" }
-  guard !session.ssh_only else {
-    return "ERROR SSH-only session; full vault unlock required"
-  }
   let raw = session.snapshot.raw
   guard raw is Object(_) else { return "ERROR vault snapshot unavailable" }
   let keys = session.vault_keys

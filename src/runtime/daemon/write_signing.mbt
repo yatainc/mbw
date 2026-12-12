@@ -1,45 +1,45 @@
 ///|
-async fn retire_signing_item(
+/// Retire before sending the request, since its outcome may be unknown. Keep
+/// the rest of the raw snapshot intact, including fields we don't interpret.
+fn retire_cached_item(
   rt : AgentRuntime,
   session : VaultSession,
   id : String,
 ) -> Bool {
-  fn without_item(snapshot : @api.SyncData) -> @api.SyncData {
-    let raw : Json = match snapshot.raw {
-      { "ciphers": Array(items), "folders": folders, .. } =>
-        {
-          "ciphers": Json::array(
-            items.filter(item => sel_field(item, "id") != Json::string(id)),
-          ),
-          "folders": folders,
-        }
-      _ => Json::null()
-    }
-    {
-      ..snapshot,
-      raw,
-      cipher_entries: snapshot.cipher_entries.filter(item => item.id != id),
+  guard session.snapshot.raw is Object(fields) else { return false }
+  let copy = fields.copy()
+  for key in ["ciphers", "Ciphers"] {
+    if fields.get(key) is Some(Array(items)) {
+      copy[key] = Json::array(
+        items.filter(item => {
+          sel_field(item, "id") != Json::string(id) &&
+          write_text(item, "Id") != Some(id)
+        }),
+      )
     }
   }
-  let snapshot = without_item(session.snapshot)
-  let (ssh_keys, _) = prepare_ssh_keys(
-    snapshot,
-    session.vault_keys,
-    session.sealing_key,
-  ) catch {
-    _ => return false
+  let snapshot = full_sync(Json::object(copy)) catch { _ => return false }
+  // The session is already synced. Only removing an SSH item affects signing.
+  let ssh_keys = if session.snapshot.cipher_entries.any(c => {
+      c.id == id && c.cipher_type == 5
+    }) {
+    let (remaining, _) = prepare_ssh_keys(
+      snapshot,
+      session.vault_keys,
+      session.sealing_key,
+    ) catch {
+      _ => return false
+    }
+    remaining
+  } else {
+    session.ssh_keys
   }
   rt.active = Some({ ..session, snapshot, ssh_keys, })
-  if rt.touchid_cache is Some(cache) {
-    let pruned = { ..cache, snapshot: without_item(cache.snapshot), }
-    rt.unlocking = true
-    defer {
-      rt.unlocking = false
-    }
-    guard rt.save_touchid(pruned, rt.last_sync.unwrap_or(now_ms())) else {
-      return false
-    }
-    rt.touchid_cache = Some(pruned)
+  if rt.persist_active() {
+    return true
   }
-  true
+  // This step is synchronous and precedes submission. Nothing was sent, so
+  // keep the fresh server snapshot rather than reporting a local deletion.
+  rt.active = Some(session)
+  false
 }

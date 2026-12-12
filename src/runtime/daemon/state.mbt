@@ -2,7 +2,6 @@
 priv struct VaultSession {
   snapshot : @api.SyncData
   vault_keys : @vault.VaultKeys
-  ssh_only : Bool
   sealing_key : SessionKeys
   ssh_keys : Array[SealedSshKey]
   unlocked_at : Int64
@@ -12,8 +11,13 @@ priv struct VaultSession {
 /// Offline enrollment survives lock, but holds no plaintext secrets or token.
 #derive(ToJson, FromJson)
 priv struct TouchIdCache {
-  wrapped_user_key : String
-  snapshot : @api.SyncData
+  version : Int32
+  wrapped_kek : String
+  envelope : String
+  binding : String
+  marker : String
+  snapshot_binding : String
+  synced_at : Int64
 }
 
 ///|
@@ -24,15 +28,18 @@ pub(all) struct AgentRuntime {
   mut running : Bool
   priv mut active : VaultSession?
   priv mut access_token : String?
-  // The runtime's server/account and the password grant's device ID are fixed.
-  // Not part of the vault session or of the serialized Touch ID cache.
+  priv mut refresh_token : String?
+  priv mut cache_kek : Bytes?
+  priv mut enrollment_error : String?
   priv mut remembered : String?
+  // Server decisions in this process take precedence over an older sealed grant.
+  priv mut remember_known : Bool
+  priv mut refresh_known : Bool
   priv mut last_sync : Int64?
   priv mut revision : UInt64
   priv mut touchid_cache : TouchIdCache?
   priv mut touchid_path : String?
-  priv mut unlocking : Bool
-  priv mut writing : Bool
+  priv mut busy : Bool
 }
 
 ///|
@@ -45,12 +52,16 @@ pub fn AgentRuntime::new(config : @config.Config) -> AgentRuntime {
     active: None,
     access_token: None,
     remembered: None,
+    remember_known: false,
+    refresh_known: false,
+    refresh_token: None,
+    cache_kek: None,
+    enrollment_error: None,
     last_sync: None,
     revision: 0UL,
     touchid_cache: None,
     touchid_path: None,
-    unlocking: false,
-    writing: false,
+    busy: false,
   }
 }
 
@@ -69,13 +80,25 @@ fn AgentRuntime::replace_active(
 
 ///|
 pub fn AgentRuntime::lock(self : AgentRuntime) -> Unit {
+  self.cache_kek = None
   self.replace_active(None)
   let _ = self.audit.record("-", "lock", "system", "ok")
 }
 
 ///|
+/// STOP and unenrollment discard the login. Ordinary LOCK and timeout retain it.
+fn AgentRuntime::lock_and_forget_login(self : AgentRuntime) -> Unit {
+  self.lock()
+  self.access_token = None
+  self.refresh_token = None
+  self.remembered = None
+  self.refresh_known = false
+  self.remember_known = false
+}
+
+///|
 pub fn AgentRuntime::check_timeout(self : AgentRuntime) -> Unit {
-  self.check_timeout_at(@env.now().reinterpret_as_int64())
+  self.check_timeout_at(now_ms())
 }
 
 ///|

@@ -37,9 +37,13 @@ import {
 pkgtype(kind: "library")
 
 options(
+  native_stub: [ "storage_native.c" ],
   targets: {
     "auth_wbtest.mbt": [ "native", "wasm" ],
+    "storage_native_wbtest.mbt": [ "native" ],
     "refresh_native_wbtest.mbt": [ "native" ],
+    "storage_native.mbt": [ "native" ],
+    "storage_stub.mbt": [ "not", "native" ],
   },
   "allow-experimental-packages": [
     "moonbitlang/core/async",

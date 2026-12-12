@@ -1,29 +1,21 @@
-// Secure Enclave helper. See README.md for the private pipe protocol and signing requirements.
-
-import Foundation
-import Security
-import LocalAuthentication
+// Stateless Secure Enclave enrollment-key wrapper. See README.md for the pipe protocol.
+import CryptoKit
 import Darwin
+import Foundation
+import LocalAuthentication
+import Security
 
-func reportError(_ msg: String) -> Int32 {
-    FileHandle.standardError.write(Data((msg + "\n").utf8))
-    return 1
+struct Envelope: Codable {
+    let version: Int
+    let scope: String
+    let keyBlob: Data // Secure Enclave's opaque, device-bound dataRepresentation
+    let ephemeral: Data
+    let combined: Data // nonce || ciphertext || tag
 }
 
-func reportError(_ operation: String, _ error: Unmanaged<CFError>?) -> Int32 {
-    if let error {
-        return reportError("\(operation): \(CFErrorGetCode(error.takeRetainedValue()))")
-    }
-    return reportError("\(operation): failed")
-}
-
-let eciesAlgorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
-#if MBW_SE_TEST
-let baseKeyLabel = "mbw-ctk-test-\(getuid())"
-#else
-let baseKeyLabel = "mbw-ctk"
-#endif
+enum Failure: Error { case invalidInput, unavailable }
 let userKeySize = 64
+let domain = Data("mbw/se-helper/v2/P256-HKDF-SHA256-AES256GCM".utf8)
 
 func wipe(_ data: inout Data) {
     data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
@@ -31,189 +23,82 @@ func wipe(_ data: inout Data) {
     }
 }
 
-enum CTKError: Error {
-    case commandFailed
-    case invalidIdentity
-    case lookup(OSStatus)
+func isPipe(_ fd: Int32) -> Bool {
+    var info = stat()
+    return fstat(fd, &info) == 0 && (info.st_mode & S_IFMT) == S_IFIFO
 }
 
-func scAuth(_ args: [String], list: Bool = false) throws -> Data {
-    let child = Process()
-    child.executableURL = URL(fileURLWithPath: "/usr/sbin/sc_auth")
-    child.arguments = args
-    child.environment = ["LC_ALL": "C"]
-    child.standardInput = FileHandle.nullDevice
-    child.standardError = FileHandle.nullDevice
-    let output = Pipe()
-    child.standardOutput = list ? output : FileHandle.nullDevice
-    try child.run()
-    let timeout = DispatchWorkItem {
-        if child.isRunning { child.terminate() }
-    }
-    DispatchQueue.global().asyncAfter(deadline: .now() + (list ? 3 : 40), execute: timeout)
-    defer { timeout.cancel() }
-    let data = list ? output.fileHandleForReading.readDataToEndOfFile() : Data()
-    child.waitUntilExit()
-    guard child.terminationStatus == 0 else { throw CTKError.commandFailed }
-    return data
+func wrappingKey(_ secret: SharedSecret, _ scope: String) -> SymmetricKey {
+    secret.hkdfDerivedSymmetricKey(using: SHA256.self, salt: domain,
+                                   sharedInfo: Data(scope.utf8), outputByteCount: 32)
 }
 
-func identityHash() throws -> String? {
-    let data = try scAuth(["list-ctk-identities", "-t", "sha1", "-e", "hex"], list: true)
-    guard let text = String(data: data, encoding: .utf8) else { throw CTKError.invalidIdentity }
-    let rows = text.split(whereSeparator: \.isNewline).map { $0.split(whereSeparator: \.isWhitespace) }
-    let matches = rows.filter { $0.count > 3 && $0[3] == keyLabel }
-    if matches.isEmpty { return nil }
-    guard matches.count == 1, let row = matches.first, row[0] == "p-256-ne", row[2] == "bio",
-          row[1].utf8.count == 40,
-          row[1].utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
-          rows.filter({ $0.count > 1 && $0[1].lowercased() == row[1].lowercased() }).count == 1 else {
-        throw CTKError.invalidIdentity
-    }
-    return String(row[1])
-}
-
-func loadIdentity(_ authentication: LAContext) throws -> SecIdentity? {
-    let query: [CFString: Any] = [
-        kSecClass: kSecClassIdentity,
-        kSecUseDataProtectionKeychain: true,
-        kSecMatchLimit: kSecMatchLimitAll,
-        kSecReturnRef: true,
-        kSecReturnAttributes: true,
-        kSecUseAuthenticationContext: authentication,
-    ]
-    var result: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &result)
-    if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let items = result as? [[String: Any]] else {
-        throw CTKError.lookup(status)
-    }
-    let matches = items.filter {
-        $0[kSecAttrLabel as String] as? String == keyLabel &&
-        ($0[kSecAttrTokenID as String] as? String)?.hasPrefix("com.apple.ctkcard") == true
-    }
-    if matches.isEmpty { return nil }
-    guard matches.count == 1, let ref = matches[0][kSecValueRef as String],
-          CFGetTypeID(ref as CFTypeRef) == SecIdentityGetTypeID() else { throw CTKError.invalidIdentity }
-    return (ref as! SecIdentity)
-}
-
-func privateKey(_ authentication: LAContext) throws -> SecKey {
-    guard let identity = try loadIdentity(authentication) else { throw CTKError.invalidIdentity }
-    var key: SecKey?
-    let status = SecIdentityCopyPrivateKey(identity, &key)
-    guard status == errSecSuccess, let key else { throw CTKError.lookup(status) }
-    return key
-}
-
-func removeIdentity() throws {
-    if let hash = try identityHash() {
-        _ = try scAuth(["delete-ctk-identity", "-h", hash])
-        guard try identityHash() == nil else { throw CTKError.invalidIdentity }
-    }
-    let context = LAContext()
-    context.interactionNotAllowed = true
-    guard try loadIdentity(context) == nil else { throw CTKError.invalidIdentity }
-}
-
-func opWrap() -> Int32 {
+func wrap(_ scope: String) throws {
+    guard isPipe(STDIN_FILENO) else { throw Failure.invalidInput }
     var plaintext = FileHandle.standardInput.readData(ofLength: userKeySize + 1)
     defer { wipe(&plaintext) }
-    guard plaintext.count == userKeySize else {
-        return reportError("wrap: expected 64 bytes on stdin")
+    guard plaintext.count == userKeySize else { throw Failure.invalidInput }
+    guard let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+                                                     [.privateKeyUsage, .userPresence], nil) else {
+        throw Failure.unavailable
     }
     let context = LAContext()
-    context.interactionNotAllowed = true
-    var rollback = false
-    defer {
-        if rollback {
-            do { try removeIdentity() }
-            catch { _ = reportError("wrap: could not remove newly created key; run reset") }
-        }
-    }
-    let publicKey: SecKey
-    do {
-        guard try identityHash() == nil, try loadIdentity(context) == nil else {
-            return reportError("wrap: key already exists; reset first")
-        }
-        rollback = true
-        _ = try scAuth(["create-ctk-identity", "-l", keyLabel, "-k", "p-256-ne", "-t", "bio", "-N", "mbw SSH signing"])
-        guard try identityHash() != nil, let key = SecKeyCopyPublicKey(try privateKey(context)) else {
-            return reportError("wrap: created CTK key unavailable")
-        }
-        publicKey = key
-    } catch {
-        return reportError("wrap: could not create or load CTK key")
-    }
-    var error: Unmanaged<CFError>?
-    guard let sealed = SecKeyCreateEncryptedData(
-        publicKey,
-        eciesAlgorithm,
-        plaintext as CFData,
-        &error
-    ) as Data? else {
-        return reportError("wrap", error)
-    }
-
-    rollback = false
-    print(sealed.base64EncodedString())
-    return 0
+    context.interactionNotAllowed = true // wrap needs only the public key
+    defer { context.invalidate() }
+    let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: acl, authenticationContext: context)
+    let ephemeral = P256.KeyAgreement.PrivateKey()
+    let shared = try ephemeral.sharedSecretFromKeyAgreement(with: key.publicKey)
+    let box = try AES.GCM.seal(plaintext, using: wrappingKey(shared, scope), authenticating: Data(scope.utf8))
+    guard let combined = box.combined else { throw Failure.unavailable }
+    let envelope = Envelope(version: 2, scope: scope, keyBlob: key.dataRepresentation,
+                            ephemeral: ephemeral.publicKey.x963Representation, combined: combined)
+    print(try JSONEncoder().encode(envelope).base64EncodedString())
 }
 
-func opUnwrap(ciphertextB64: String) -> Int32 {
-    guard let ciphertext = Data(base64Encoded: ciphertextB64) else {
-        return reportError("unwrap: invalid ciphertext")
+func unwrap(_ text: String, _ scope: String) throws {
+    guard isPipe(STDOUT_FILENO), text.utf8.count <= 64 * 1024,
+          let bytes = Data(base64Encoded: text) else { throw Failure.invalidInput }
+    let envelope = try JSONDecoder().decode(Envelope.self, from: bytes)
+    guard envelope.version == 2, envelope.scope == scope, !envelope.keyBlob.isEmpty,
+          envelope.ephemeral.count == 65, envelope.combined.count == 12 + userKeySize + 16 else {
+        throw Failure.invalidInput
     }
-
-    let authentication = LAContext()
-    authentication.localizedReason = "Unlock mbw SSH signing keys"
-    authentication.localizedFallbackTitle = ""
-    authentication.touchIDAuthenticationAllowableReuseDuration = 0
-    defer { authentication.invalidate() }
-    let key: SecKey
-    do {
-        key = try privateKey(authentication)
-    } catch {
-        return reportError("unwrap: CTK key unavailable")
-    }
-
-    var error: Unmanaged<CFError>?
-    guard var plaintext = SecKeyCreateDecryptedData(
-        key,
-        eciesAlgorithm,
-        ciphertext as CFData,
-        &error
-    ) as Data? else {
-        return reportError("unwrap", error)
-    }
-
+    let peer = try P256.KeyAgreement.PublicKey(x963Representation: envelope.ephemeral)
+    let box = try AES.GCM.SealedBox(combined: envelope.combined)
+    let context = LAContext()
+    context.localizedReason = "Unlock the saved mbw vault and server session on this Mac"
+    context.touchIDAuthenticationAllowableReuseDuration = 0
+    defer { context.invalidate() }
+    let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: envelope.keyBlob,
+                                                             authenticationContext: context)
+    let shared = try key.sharedSecretFromKeyAgreement(with: peer)
+    var plaintext = try AES.GCM.open(box, using: wrappingKey(shared, scope), authenticating: Data(scope.utf8))
     defer { wipe(&plaintext) }
-    guard plaintext.count == userKeySize else {
-        return reportError("unwrap: bad user key length")
-    }
+    guard plaintext.count == userKeySize else { throw Failure.invalidInput }
     FileHandle.standardOutput.write(plaintext)
-    return 0
 }
 
-let args = Array(CommandLine.arguments.dropFirst())
-let command = args.first ?? ""
-let baseCount = command == "unwrap" ? 2 : 1
-let keyLabel: String
-switch args.count {
-case baseCount: keyLabel = baseKeyLabel
-case baseCount + 1:
-    let scope = args[baseCount]
-    guard scope.utf8.count == 64,
-        scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-    else { exit(reportError("invalid key scope")) }
-    keyLabel = "\(baseKeyLabel)-\(scope)"
-default: exit(reportError("usage: mbw-se-helper wrap [scope] | unwrap <ciphertext> [scope] | reset [scope]"))
+func run(_ args: [String]) throws {
+    guard let command = args.first, ["wrap", "unwrap", "reset"].contains(command) else { throw Failure.invalidInput }
+    let required = command == "unwrap" ? 2 : 1
+    guard args.count == required || args.count == required + 1 else { throw Failure.invalidInput }
+    var scope = ""
+    if args.count > required {
+        scope = args[required]
+        guard scope.utf8.count == 64,
+              scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw Failure.invalidInput
+        }
+    }
+    switch command {
+    case "wrap": try wrap(scope)
+    case "unwrap": try unwrap(args[1], scope)
+    default: break // reset: the enrollment envelope is the only stored state
+    }
 }
-switch command {
-case "reset":
-    do { try removeIdentity() }
-    catch { exit(reportError("reset: could not remove CTK key")) }
-case "wrap": exit(opWrap())
-case "unwrap": exit(opUnwrap(ciphertextB64: args[1]))
-default: exit(reportError("invalid helper command"))
+
+do { try run(Array(CommandLine.arguments.dropFirst())) }
+catch {
+    FileHandle.standardError.write(Data("mbw-se-helper: operation failed\n".utf8))
+    exit(1)
 }

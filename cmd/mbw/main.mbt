@@ -10,10 +10,10 @@ fn usage() -> Unit {
   println("  unlock          unlock the vault")
   println("  lock            lock the vault")
   println(
-    "  touchid enable   enable Touch ID unlock on this Mac (online registration)",
+    "  touchid enable   enable local vault + session unlock with Touch ID or Mac password (online registration)",
   )
   println(
-    "  touchid disable  lock and delete this Mac's Touch ID registration and key",
+    "  touchid disable  lock and forget this Mac's saved vault and session enrollment",
   )
   println("  status          show agent and vault status")
   println(
@@ -49,7 +49,9 @@ fn usage() -> Unit {
   println("  preflight       verify setup (exit 0 = ready)")
   println("  version         show version")
   println("")
-  println("unlock uses MBW_PASSWORD, Touch ID, or a hidden terminal prompt")
+  println(
+    "unlock uses MBW_PASSWORD, macOS authentication, or a hidden master-password prompt",
+  )
   println(
     "If login, password unlock, or touchid enable requires an authenticator code,",
   )
@@ -196,9 +198,8 @@ async fn password_command(verb : String, success : String) -> Int32 {
 
 ///|
 fn totp_command(verb : String, password : String, code : String) -> String? {
-  guard code.length() == 6 else { return None }
-  for digit in code {
-    guard digit >= '0' && digit <= '9' else { return None }
+  guard code.length() == 6 && code.iter().all(c => c.is_ascii_digit()) else {
+    return None
   }
   let payload : Json = {
     "password": Json::string(password),
@@ -216,6 +217,8 @@ async fn unlock() -> Int32 {
     match send_control("TOUCHID_AVAILABLE") {
       Some("yes") => return control_command("TOUCHID_UNLOCK", ok_msg="unlocked")
       Some("no") => ()
+      Some(r) if r.strip_prefix("ERROR ") is Some(reason) =>
+        return fail_with(reason.to_owned())
       _ => return fail_with("could not determine Touch ID availability")
     }
   }

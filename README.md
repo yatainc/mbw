@@ -4,7 +4,7 @@ Bitwarden headless SSH agent written in MoonBit.
 
 - Encrypted vault reads and three online mutations: `item create`, `item edit`, and `item delete` (trash)
 - ssh-agent socket for **git commit signing** (Ed25519 / RSA-SHA2)
-- Opt-in Secure Enclave unlock for SSH signing across restarts (hardware verification pending)
+- Opt-in Secure Enclave unlock of the cached vault, SSH keys, and resumable server session
 - Key × operation policy and in-memory audit events on signing and secret reads
 - Minimal runtime: MoonBit core, mooncrypt, moonseed and a small C socket shim
 
@@ -26,17 +26,19 @@ mbw unlock
 
 If you created `~/.config/mbw` manually, make it private with `chmod 700 ~/.config/mbw` before starting the agent.
 
-`mbw unlock` uses `MBW_PASSWORD` if set. Otherwise, on an interactive terminal it uses Touch ID if enrolled, or prompts without echo if not. A failed or cancelled authentication does not fall back. For automation, supply `MBW_PASSWORD` only to the intended invocation; it is not inherited by the agent.
+`mbw unlock` uses `MBW_PASSWORD` if set. Otherwise, on an interactive terminal it requests macOS authentication if enrolled (Touch ID or the Mac login password), or prompts without echo for the Bitwarden master password if not. A failed or cancelled authentication does not fall back. For automation, supply `MBW_PASSWORD` only to the intended invocation; it is not inherited by the agent.
 
-`mbw login` authenticates to the server without unlocking. `mbw sync` uses that login without prompting or unlocking a locked agent. `mbw lock` stops signing and decryption without discarding the in-memory server login; `mbw stop-agent` discards both. `mbw status` shows both states and the most recent sync.
+`mbw login` authenticates to the server without unlocking. `mbw sync` never prompts or unlocks the agent. With a protected enrollment, unlock first so the refreshed vault can be saved under the enrollment key. `mbw lock` stops signing and decryption without discarding the in-memory server login; `mbw stop-agent` discards both. `mbw status` shows both states and the most recent sync.
 
-With the macOS helper, `mbw touchid enable` registers this Mac online for offline SSH signing; after restarting, the agent still starts locked. `mbw touchid disable` locks and deletes both the saved enrollment and its Secure Enclave key. Re-enabling requires online registration again. Changing the Mac's enrolled fingerprints does not revoke an existing mbw registration. Only encrypted SSH data and the wrapped key survive a restart, not passwords or server tokens. Offline signing cannot reflect a server-side deletion or access revocation until a successful online sync.
+`mbw touchid enable` opts this Mac into local vault access and session restoration. After an agent restart, the vault starts locked. Run `mbw unlock` without `MBW_PASSWORD` on a terminal. macOS asks for Touch ID or your **Mac login password**; mbw does not see that password. You can then read the last synced vault, generate item TOTP codes and sign via SSH, even offline. `mbw sync` and writes require the server; a valid refresh token can restore the session without another password or authenticator prompt. If reauthentication is required, run `mbw login`. Offline reads cannot see deletions or revoked sharing rights until sync. Anyone able to satisfy macOS user presence can unlock these capabilities; changing fingerprints does not revoke enrollment.
+
+`mbw touchid disable` locks the vault, forgets the local enrollment and clears the daemon's session credentials. It does not revoke sessions on the server or erase other copies of the enrollment (including backups). Re-enabling requires online registration. **Upgrading from the old CTK helper:** first run `mbw touchid disable` with the old CLI, agent and helper, then `mbw stop-agent`; install the new binaries together and enroll again. Do not manually remove the old file in lieu of removing the CTK identity.
 
 ### Account two-step login
 
 If the server asks for an authenticator code during `mbw login`, a password-based `mbw unlock`, or `mbw touchid enable`, enter the six digits from your authenticator at the hidden terminal prompt. Do not pass codes in arguments, environment variables, or stdin. If no terminal is available, a challenged login fails; run `mbw login` interactively first. `mbw item get … --otp` is unrelated: it generates a code for a site stored *inside* an unlocked vault. It accepts a Base32 secret or a SHA1 `otpauth://totp/` URI. Unsupported algorithms and HOTP entries return an error rather than an incorrect code.
 
-After successful TOTP, mbw keeps a server-issued remembered-device token **only for the lifetime of this agent**. As long as the server accepts it, subsequent password logins do not need another code. Locking does not forget it; restarting the agent does. Server policy, expiry, or revocation can require another code. `sync` never prompts, and an enrolled offline SSH-only Touch ID unlock does not contact the server. Email codes and WebAuthn/Duo are not supported.
+Without enrollment, credentials only live in agent memory. With enrollment, the refresh token and server-issued remembered-device token may be saved **encrypted** under the local enrollment key. The refresh token renews a server session; the remembered-device token can waive the second step on a fresh password grant if the server accepts it. Neither the access token nor your master password is saved. Server policy, expiry or revocation may require another code. `sync` never prompts, and local macOS unlock does not require a network connection. Email codes and WebAuthn/Duo are not supported.
 
 ### Vault items
 
@@ -66,7 +68,7 @@ mbw item delete 'Example' --username alice --folder Work
 
 When creating a secure note, redirected stdin supplies the body. When editing a login or secure note, `--note -` reads redirected UTF-8 through EOF (up to 65,536 bytes), including blank lines and trailing newlines. An empty body clears the field. The value after `--note` is required; use stdin for literal text starting with `-`. `--note 'text'` puts the text in process arguments and possibly shell history: for sensitive notes, use redirection or the hidden interactive prompt. Passwords and SSH private keys cannot be supplied as arguments. `ssh-key` generates a new Ed25519 key in the agent and saves it encrypted in the vault; it does not read an existing private key or print the new one. During `edit` you can keep, clear or replace each editable field; other fields are preserved. For login items, replacing a password retains its previous encrypted value in password history. A UUID-shaped selector matches only an ID, never a title; any explicit username/folder filter must also match. Other selectors match by name or login URI; `-i` ignores case when matching names. `item delete` moves an item to the server's trash, never permanently deletes it. `--yes` skips the confirmation; use an item UUID in scripts. A missing folder named by `item create` is created; a successful folder creation is not rolled back if the item creation fails.
 
-Writes require both a full vault unlock and a live server login. A locked agent or SSH-only Touch ID session cannot write. If creation is acknowledged but the local sync fails, the command still returns its creation receipt with `"syncPending": true`: run `mbw sync`, not `item create` again. Each HTTP request has a 60-second timeout. If a request times out or its outcome is otherwise uncertain, sync and inspect the vault before retrying; an interrupted request may already have changed the server. Use the Web Vault to restore a trashed item.
+Writes require both a full vault unlock and a live server login. A local unlock alone does not authorize a write on the server. If creation is acknowledged but the local sync fails, the command still returns its creation receipt with `"syncPending": true`: run `mbw sync`, not `item create` again. Each HTTP request has a 60-second timeout. If a request times out or its outcome is otherwise uncertain, sync and inspect the vault before retrying; an interrupted request may already have changed the server. Use the Web Vault to restore a trashed item.
 
 ## Build
 

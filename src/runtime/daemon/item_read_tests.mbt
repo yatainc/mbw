@@ -10,14 +10,6 @@ async test "item reads require an active full session; old read verbs do not dis
   for verb in ["ITEM_LIST", "ITEM_GET"] {
     assert_eq(handle_agent_control(rt, verb + " {}"), "ERROR vault locked")
   }
-  let session = test_session(rt)
-  rt.active = Some({ ..session, ssh_only: true, })
-  for verb in ["ITEM_LIST", "ITEM_GET"] {
-    assert_eq(
-      handle_agent_control(rt, verb + " {}"),
-      "ERROR SSH-only session; full vault unlock required",
-    )
-  }
 }
 
 ///|

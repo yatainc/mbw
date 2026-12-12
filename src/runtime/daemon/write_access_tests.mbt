@@ -7,13 +7,7 @@ async test "control: mutations require a full vault and online login before pars
       "ERROR write: vault locked",
     )
   }
-  let session = test_session(rt)
-  rt.active = Some({ ..session, ssh_only: true, })
-  assert_eq(
-    handle_agent_control(rt, "WRITE {}"),
-    "ERROR write: full vault unlock required",
-  )
-  rt.active = Some(session)
+  let _ = test_session(rt)
   rt.access_token = None
   assert_eq(
     handle_agent_control(rt, "WRITE {}"),
