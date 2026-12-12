@@ -1,25 +1,5 @@
-///| OpenSSH private key container format ("openssh-key-v1", the
-
-///| `-----BEGIN OPENSSH PRIVATE KEY-----` format). Bitwarden SSH key items
-
-///| store private keys in this form (rbw: `ssh_key::PrivateKey::from_openssh`).
-
 ///|
-
-///| Layout after PEM decode:
-
-///|   string("openssh-key-v1") string(ciphername) string(kdfname)
-
-///|   string(kdfoptions) u32(nkeys) string(pubblob) string(privblob)
-
-///| privblob: u32 checkint u32 checkint string(keytype) fields... padding
-
-///|   ed25519 fields: string pub(32) string seed(32) string comment
-
-///|   rsa fields:      mpint n e d iqmp p q, string comment
-
-///|
-/// A parsed SSH private key.
+/// Key material from the OpenSSH `openssh-key-v1` container used by vault items.
 pub(all) enum SshPrivateKey {
   /// `ssh-ed25519`: (seed 32B, public point A 32B). The wire form
   ///| carries seed||A as a 64-byte private half.
@@ -33,85 +13,39 @@ pub(all) enum SshPrivateKey {
 pub fn SshPrivateKey::public(self : SshPrivateKey) -> SshPublicKey {
   match self {
     Ed25519(_, a) => Ed25519(a)
-    Rsa(e_n, e_e, _d, _p, _q) => {
-      ignore(e_e)
-      // n is the first component
-      Rsa(e_e, e_n)
-    }
+    Rsa(n, e, _, _, _) => Rsa(e, n)
   }
 }
 
-///| Parse the OpenSSH private key container. Only unencrypted keys are
-
-///| supported — Bitwarden items are unencrypted once the EncString is
-
-///| decrypted; an encrypted container is an error, not a feature.
-
 ///|
-/// Parse the container; returns the key and its embedded comment.
+/// After vault decryption, the OpenSSH container itself must be unencrypted.
 pub fn parse_openssh_private_with_comment(
   text : String,
 ) -> (SshPrivateKey, String) raise KeyError {
-  let b = @utf8.encode(text)
-  let begin = @utf8.encode("-----BEGIN OPENSSH PRIVATE KEY-----")
-  let end = @utf8.encode("-----END OPENSSH PRIVATE KEY-----")
-  if b.length() < begin.length() + end.length() {
+  let begin = "-----BEGIN OPENSSH PRIVATE KEY-----"
+  let end = "-----END OPENSSH PRIVATE KEY-----"
+  guard text.length() >= begin.length() + end.length() else {
     raise Unexpected("not an openssh private key")
   }
-  let body : Array[Byte] = []
-  // Take the bytes between the markers, skipping newlines.
-  let mut pos = 0
-  // skip to the first newline after the BEGIN marker
-  while pos < b.length() && b[pos] != b'\n' {
-    pos = pos + 1
-  }
-  pos = pos + 1
-  while pos < b.length() {
-    // stop at the END marker
-    if has_prefix_at(b, pos, end) {
-      break
-    }
-    if b[pos] != b'\n' && b[pos] != b'\r' {
-      body.push(b[pos])
-    }
-    pos = pos + 1
-  }
-  if body.length() == 0 {
+  guard text.split_once("\n") is Some((_, rest)) else {
     raise Unexpected("empty private key body")
   }
-  let b64 = @utf8.decode(Bytes::from_array(body)) catch {
-    _ => raise Unexpected("bad base64 in private key")
+  let body = rest.split_once(end).map(pair => pair.0).unwrap_or(rest)
+  guard !body.trim(chars="\r\n").is_empty() else {
+    raise Unexpected("empty private key body")
   }
-  let blob = @base64.decode(b64, ignore_whitespace=true) catch {
+  let blob = @base64.decode(body, ignore_whitespace=true) catch {
     _ => raise Malformed("bad base64 in private key")
   }
   parse_container(blob)
 }
 
 ///|
-fn has_prefix_at(b : Bytes, at : Int32, prefix : Bytes) -> Bool {
-  if at + prefix.length() > b.length() {
-    return false
-  }
-  for i = 0; i < prefix.length(); i = i + 1 {
-    if b[at + i] != prefix[i] {
-      return false
-    }
-  }
-  true
-}
-
-///|
 fn parse_container(blob : Bytes) -> (SshPrivateKey, String) raise KeyError {
-  // The container magic is raw bytes ("openssh-key-v1"), NOT length-prefixed.
-  // AUTH_MAGIC is "openssh-key-v1\0" — the trailing NUL is part of the magic.
-  let magic_len : Int32 = 15
-  if blob.length() < magic_len ||
-    has_prefix_at(blob, 0, b"openssh-key-v1") == false ||
-    blob[14] != b'\x00' {
-    raise Unexpected("bad magic")
-  }
-  let r = @wire.Reader::of(blob, pos=magic_len)
+  // AUTH_MAGIC includes the trailing NUL and has no length prefix.
+  let magic = b"openssh-key-v1\x00"
+  guard blob.has_prefix(magic) else { raise Unexpected("bad magic") }
+  let r = @wire.Reader::of(blob, pos=magic.length())
   let ciphername = r.read_string() catch { _ => raise Truncated }
   let kdfname = r.read_string() catch { _ => raise Truncated }
   let _kdfoptions = r.read_string() catch { _ => raise Truncated }
@@ -139,30 +73,18 @@ fn parse_container(blob : Bytes) -> (SshPrivateKey, String) raise KeyError {
       if a.length() != 32 || sk.length() != 64 {
         raise Malformed("ed25519 key material must be 32/64 bytes")
       }
-      let seed : Array[Byte] = []
-      for i = 0; i < 32; i = i + 1 {
-        seed.push(sk[i])
-      }
-      // consistency: the trailing half repeats the public point
-      let mut ok = true
-      for i = 0; i < 32; i = i + 1 {
-        if sk[32 + i] != a[i] {
-          ok = false
-        }
-      }
-      if !ok {
+      guard @spec.eq(sk[32:], a) else {
         raise Malformed("ed25519 public key mismatch in private section")
       }
-      (Ed25519(Bytes::from_array(seed), a), read_comment(pr))
+      (Ed25519(sk[:32].to_owned(), a), read_comment(pr))
     }
     b"ssh-rsa" => {
       let n = pr.read_mpint() catch { _ => raise Truncated }
       let e = pr.read_mpint() catch { _ => raise Truncated }
       let d = pr.read_mpint() catch { _ => raise Truncated }
-      let iqmp = pr.read_mpint() catch { _ => raise Truncated }
+      let _iqmp = pr.read_mpint() catch { _ => raise Truncated }
       let p = pr.read_mpint() catch { _ => raise Truncated }
       let q = pr.read_mpint() catch { _ => raise Truncated }
-      ignore(iqmp)
       (Rsa(n, e, d, p, q), read_comment(pr))
     }
     other => {

@@ -110,6 +110,20 @@ test "SessionKeys::wipe" {
 }
 
 ///|
+test "session key encoding keeps exact tags, RSA component order and leading bytes" {
+  let ed : @keys.SshPrivateKey = Ed25519(Bytes::make(32, 1), Bytes::make(32, 2))
+  assert_true(
+    serialize_private(ed) == b"ed" + Bytes::make(32, 1) + Bytes::make(32, 2),
+  )
+  let rsa : @keys.SshPrivateKey = Rsa(b"\x80", b"\x00e", b"d", b"p", b"q")
+  let encoded = b"rsa\x00\x00\x00\x01\x80\x00\x00\x00\x02\x00e\x00\x00\x00\x01d\x00\x00\x00\x01p\x00\x00\x00\x01q"
+  assert_true(serialize_private(rsa) == encoded)
+  assert_true(
+    deserialize_private(encoded) is Rsa(b"\x80", b"\x00e", b"d", b"p", b"q"),
+  )
+}
+
+///|
 test "seal/unseal RSA roundtrip" {
   // L-10: RSA path was untested (only Ed25519 had roundtrip tests)
   let mk = (n : Int32) => {
@@ -143,17 +157,17 @@ test "deserialize_private rejects garbage" {
     b"x",
     b"ed" + Bytes::make(65, b'\x00'),
     b"rsa\xff\xff\xff\xff",
+    b"rsa\x00\x00\x00\x02x",
+    b"rsa\x00\x00\x00\x01x\x00\x00",
   ]
   for bad in bad_inputs {
-    let result : Bool = try {
-      let _ = deserialize_private(bad)
-      true // accepted (should not happen for garbage)
+    let rejected = try {
+      ignore(deserialize_private(bad))
+      false
     } catch {
-      BadFormat(_) => false // correctly rejected
+      BadFormat(_) => true
       _ => false
     }
-    if result {
-      fail("accepted malformed input")
-    }
+    assert_true(rejected)
   }
 }

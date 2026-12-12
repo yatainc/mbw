@@ -1,77 +1,57 @@
-///| Vault-backed key source for the ssh-agent (P2L wiring).
-
-///| Connects the bitwarden/api + crypto layers to the agent dispatcher.
-
 ///|
-/// A key loaded from the vault, decrypted and ready to serve.
+/// Transient material for sealing, never a CLI response.
 pub struct VaultKey {
   priv_ : @keys.SshPrivateKey
   comment : String
 }
 
-///| Load SSH keys from a sync response, decrypting with the vault keys.
-
-///| Requires the agent to already be unlocked (the vault key hierarchy
-
 ///|
-/// must be available).
 pub(all) struct LoadSshKeysResult {
   keys : Array[VaultKey]
-  /// (cipher_id, reason) for each entry that failed to decrypt (M5).
   failed : Array[(String, String)]
 }
 
 ///|
+/// One unreadable entry must not prevent loading the rest of the vault.
 pub fn load_ssh_keys(
   sync : @api.SyncData,
   vault_keys : @vault.VaultKeys,
 ) -> LoadSshKeysResult {
-  let out : Array[VaultKey] = []
-  let failed : Array[(String, String)] = []
+  let keys = []
+  let failed = []
   for entry in sync.cipher_entries {
     if entry.cipher_type != 5 {
       continue
     }
-    let private_key_enc = match entry.ssh_private_key {
-      Some(k) => k
-      None => {
-        failed.push((entry.id, "no private key"))
-        continue
-      }
+    match load_ssh_key(entry, vault_keys) {
+      Ok(key) => keys.push(key)
+      Err(reason) => failed.push((entry.id, reason))
     }
-    let keyset = @vault.keys_for_cipher(
-      vault_keys,
-      entry.organization_id,
-      entry.key,
-    ) catch {
-      _ => {
-        failed.push((entry.id, "key hierarchy failure"))
-        continue
-      }
-    }
-    let private_key_text = try {
-      let cs = @encstring.EncString::parse(private_key_enc)
-      cs.decrypt_symmetric(keyset.enc_key, keyset.mac_key)
-    } catch {
-      _ => {
-        failed.push((entry.id, "decryption failed"))
-        continue
-      }
-    }
-    let text = @utf8.decode(private_key_text) catch {
-      _ => {
-        failed.push((entry.id, "invalid UTF-8"))
-        continue
-      }
-    }
-    let key_var = @keys.parse_openssh_private_with_comment(text) catch {
-      _ => {
-        failed.push((entry.id, "not an OpenSSH private key"))
-        continue
-      }
-    }
-    let (key, comment) = key_var
-    out.push({ priv_: key, comment, })
   }
-  { keys: out, failed, }
+  { keys, failed, }
+}
+
+///|
+/// Only fixed diagnostics may reach the caller. Never forward parser errors.
+fn load_ssh_key(
+  entry : @api.SyncCipherEntry,
+  vault_keys : @vault.VaultKeys,
+) -> Result[VaultKey, String] {
+  guard entry.ssh_private_key is Some(encoded) else {
+    return Err("no private key")
+  }
+  let key = @vault.keys_for_cipher(vault_keys, entry.organization_id, entry.key) catch {
+    _ => return Err("key hierarchy failure")
+  }
+  let bytes = @encstring.EncString::parse(encoded).decrypt_symmetric(
+    key.enc_key,
+    key.mac_key,
+  ) catch {
+    _ => return Err("decryption failed")
+  }
+  let text = @utf8.decode(bytes) catch { _ => return Err("invalid UTF-8") }
+  let (priv_, comment) = @keys.parse_openssh_private_with_comment(text) catch {
+    _ => return Err("not an OpenSSH private key")
+  }
+  Ok({ priv_, comment, })
 }

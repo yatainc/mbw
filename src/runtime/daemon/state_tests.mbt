@@ -143,6 +143,26 @@ test "daemon: lists and signs with sealed vault keys only when policy allows" {
 }
 
 ///|
+test "daemon: policy denial precedes unseal and the audit distinguishes the two" {
+  let rt = test_runtime()
+  let session = test_session(rt)
+  let other = SessionKeys::generate()
+  defer other.wipe()
+  let key = seal_key(
+    other,
+    @keys.Ed25519(Bytes::make(32, 1), Bytes::make(32, 2)),
+    "fixture",
+  )
+  session.ssh_keys.push(key)
+  let request = test_sign_request(key.blob)
+  assert_true(handle_agent_request(rt, request) is @msg.Failure)
+  assert_true(rt.audit.events.last() is Some({ result: "denied", .. }))
+  rt.policy.allow(key.public.fingerprint(), "sign")
+  assert_true(handle_agent_request(rt, request) is @msg.Failure)
+  assert_true(rt.audit.events.last() is Some({ result: "unseal-failed", .. }))
+}
+
+///|
 fn test_sign_request(key_blob : Bytes) -> Bytes {
   let wire = @wire.WireBuf::new()
   wire.write_byte(13)

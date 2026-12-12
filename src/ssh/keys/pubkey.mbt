@@ -46,11 +46,11 @@ pub fn SshPublicKey::to_blob(self : SshPublicKey) -> Bytes {
   let w = @wire.WireBuf::new()
   match self {
     Ed25519(a) => {
-      w.write_string(@utf8.encode("ssh-ed25519"))
+      w.write_string(b"ssh-ed25519")
       w.write_string(a)
     }
     Rsa(e, n) => {
-      w.write_string(@utf8.encode("ssh-rsa"))
+      w.write_string(b"ssh-rsa")
       w.write_mpint(e)
       w.write_mpint(n)
     }
@@ -88,49 +88,17 @@ pub fn SshPublicKey::parse_blob(blob : Bytes) -> SshPublicKey raise KeyError {
 pub fn parse_openssh_line(
   line : String,
 ) -> (SshPublicKey, String) raise KeyError {
-  let b = @utf8.encode(line)
-  // trim trailing newline / whitespace
-  let mut end = b.length()
-  while end > 0 && is_ws(b[end - 1]) {
-    end = end - 1
-  }
-  // split on spaces: algo | blob | comment(rest)
-  let mut i = 0
-  while i < end && b[i] != b' ' {
-    i = i + 1
-  }
-  if i == end {
+  guard line.trim_end(chars=" \t\r\n").split_once(" ") is Some((algo, rest)) else {
     raise Malformed("not an openssh public key line")
   }
-  let algo = @utf8.decode(b[0:i]) catch { _ => raise Malformed("bad algo") }
-  let mut j = i + 1
-  while j < end && b[j] != b' ' {
-    j = j + 1
-  }
-  let b64 = @utf8.decode(b[i + 1:j]) catch {
-    _ => raise Malformed("bad base64")
-  }
-  let comment : String = if j < end {
-    @utf8.decode(b[j + 1:end]) catch {
-      _ => ""
-    }
-  } else {
-    ""
-  }
-  if b64.length() == 0 {
-    raise Malformed("empty key blob")
-  }
+  let (b64, comment) = rest.split_once(" ").unwrap_or((rest, ""))
+  guard !b64.is_empty() else { raise Malformed("empty key blob") }
   let blob = @base64.decode(b64) catch { _ => raise Malformed("bad base64") }
   let key = SshPublicKey::parse_blob(blob)
-  if key.algorithm() != algo {
+  if key.algorithm()[:] != algo {
     raise Malformed("algorithm mismatch: line says \{algo}")
   }
-  (key, comment)
-}
-
-///|
-fn is_ws(c : Byte) -> Bool {
-  c == b' ' || c == b'\n' || c == b'\r' || c == b'\t'
+  (key, comment.to_owned())
 }
 
 ///|

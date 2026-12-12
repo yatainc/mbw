@@ -103,12 +103,9 @@ pub fn Reader::read_string(self : Reader) -> Bytes raise WireError {
   if len < 0 || self.remaining() < len {
     raise Truncated
   }
-  let out : Array[Byte] = []
-  for i = 0; i < len; i = i + 1 {
-    out.push(self.data[self.pos + i])
-  }
-  self.pos = self.pos + len
-  Bytes::from_array(out)
+  let start = self.pos
+  self.pos += len
+  self.data[start:self.pos].to_owned()
 }
 
 ///|
@@ -122,26 +119,19 @@ pub fn Reader::read_bool(self : Reader) -> Bool raise WireError {
   b != b'\x00'
 }
 
-///| Read an mpint and normalize to minimal magnitude (leading 0x00 guard
-
-///| bytes stripped; zero becomes empty). SSH key material here is always
+///|
+/// SSH key magnitudes are unsigned; zero has an empty encoding.
+fn unsigned_magnitude(raw : Bytes) -> BytesView {
+  let mut start = 0
+  while start < raw.length() && raw[start] == 0 {
+    start += 1
+  }
+  raw[start:]
+}
 
 ///|
-/// non-negative.
 pub fn Reader::read_mpint(self : Reader) -> Bytes raise WireError {
-  let raw = self.read_string()
-  let mut start : Int32 = 0
-  while start < raw.length() && raw[start] == b'\x00' {
-    start = start + 1
-  }
-  if start == raw.length() {
-    return b""
-  }
-  let out : Array[Byte] = []
-  for i = start; i < raw.length(); i = i + 1 {
-    out.push(raw[i])
-  }
-  Bytes::from_array(out)
+  unsigned_magnitude(self.read_string()).to_owned()
 }
 
 ///|
@@ -182,9 +172,7 @@ pub fn WireBuf::write_byte(self : WireBuf, b : Byte) -> Unit {
 ///|
 pub fn WireBuf::write_string(self : WireBuf, s : Bytes) -> Unit {
   self.write_u32(s.length().reinterpret_as_uint())
-  for i = 0; i < s.length(); i = i + 1 {
-    self.data.push(s[i])
-  }
+  self.data.push_iter(s.iter())
 }
 
 ///|
@@ -192,34 +180,17 @@ pub fn WireBuf::write_bool(self : WireBuf, v : Bool) -> Unit {
   self.data.push(if v { b'\x01' } else { b'\x00' })
 }
 
-///| Write an mpint in minimal-magnitude form (RFC 4251 §5): leading zero
-
-///| bytes are stripped, a 0x00 is prepended when the high bit of the first
-
 ///|
-/// remaining byte is set, zero encodes as an empty string.
+/// RFC 4251 §5: prepend a zero only if the high bit would indicate a negative mpint.
 pub fn WireBuf::write_mpint(self : WireBuf, magnitude : Bytes) -> Unit {
-  let mut start : Int32 = 0
-  while start < magnitude.length() && magnitude[start] == b'\x00' {
-    start = start + 1
+  let body = unsigned_magnitude(magnitude)
+  let pad = !body.is_empty() && body[0] >= 0x80
+  let len = if pad { body.length() + 1 } else { body.length() }
+  self.write_u32(len.reinterpret_as_uint())
+  if pad {
+    self.write_byte(0)
   }
-  if start == magnitude.length() {
-    self.write_string(b"")
-    return
-  }
-  if (magnitude[start].to_uint() & 0x80U) != 0U {
-    let padded : Array[Byte] = [b'\x00']
-    for i = start; i < magnitude.length(); i = i + 1 {
-      padded.push(magnitude[i])
-    }
-    self.write_string(Bytes::from_array(padded))
-  } else {
-    let body : Array[Byte] = []
-    for i = start; i < magnitude.length(); i = i + 1 {
-      body.push(magnitude[i])
-    }
-    self.write_string(Bytes::from_array(body))
-  }
+  self.data.push_iter(body.iter())
 }
 
 ///|

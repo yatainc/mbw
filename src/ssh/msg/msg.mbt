@@ -57,32 +57,14 @@ pub(all) enum AgentResponse {
   Failure
 }
 
-///| Read one complete frame from `data` starting at `offset`.
-
-///| Returns `(body, next_offset)` where body excludes the u32 length
-
 ///|
-/// prefix; `None` when the frame is incomplete (come back with more bytes).
+/// An agent frame is an SSH string with a mandatory message type byte.
 pub fn read_frame(data : Bytes, offset : Int32) -> (Bytes, Int32)? {
-  if offset < 0 || offset + 4 > data.length() {
-    return None
-  }
-  let len = ((data[offset].to_uint() << 24) |
-  ((data[offset + 1].to_uint() << 16) & 0xFF0000U) |
-  ((data[offset + 2].to_uint() << 8) & 0xFF00U) |
-  (data[offset + 3].to_uint() & 0xFFU)).reinterpret_as_int()
-  if len < 1 {
-    return None // an empty body is never valid (type byte required)
-  }
-  let body_start = offset + 4
-  if body_start + len > data.length() {
-    return None
-  }
-  let body : Array[Byte] = []
-  for i = 0; i < len; i = i + 1 {
-    body.push(data[body_start + i])
-  }
-  Some((Bytes::from_array(body), body_start + len))
+  guard offset >= 0 && offset < data.length() else { return None }
+  let reader = @wire.Reader::of(data, pos=offset)
+  let body = reader.read_string() catch { _ => return None }
+  guard !body.is_empty() else { return None }
+  Some((body, reader.pos))
 }
 
 ///|
@@ -94,8 +76,8 @@ pub fn parse_request(body : Bytes) -> AgentRequest raise MsgError {
   let ty = body[0]
   let r = @wire.Reader::of(body, pos=1)
   match ty {
-    11 => RequestIdentities
-    13 => {
+    REQUEST_IDENTITIES => RequestIdentities
+    SIGN_REQUEST => {
       let key_blob = r.read_string() catch { _ => raise Malformed }
       let data = r.read_string() catch { _ => raise Malformed }
       let flags = r.read_u32() catch { _ => raise Malformed }
@@ -124,11 +106,7 @@ pub fn encode_response(resp : AgentResponse) -> Bytes {
       w.write_string(signature)
     }
   }
-  let body = w.bytes()
   let frame = @wire.WireBuf::new()
-  frame.write_u32(body.length().reinterpret_as_uint())
-  for i = 0; i < body.length(); i = i + 1 {
-    frame.write_byte(body[i])
-  }
+  frame.write_string(w.bytes())
   frame.bytes()
 }

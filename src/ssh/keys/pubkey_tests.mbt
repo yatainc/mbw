@@ -74,6 +74,18 @@ test "rsa: parse line, fingerprint, e=65537 (ssh-keygen oracle)" {
 }
 
 ///|
+test "public line preserves embedded comment whitespace and accepts a missing comment" {
+  let (key, _) = parse_openssh_line(ED25519_LINE)
+  let (_, comment) = parse_openssh_line(
+    key.to_line("  署名  key\tmac") + " \t\r\n",
+  )
+  assert_eq(comment, "  署名  key\tmac")
+  let (bare, empty) = parse_openssh_line(key.to_line("").trim_end().to_owned())
+  assert_eq(empty, "")
+  assert_eq(bare.fingerprint(), ED25519_FP)
+}
+
+///|
 test "line parser rejects malformed input" {
   let outcome : String = try {
     let _ = parse_openssh_line("not-a-key")
@@ -130,6 +142,17 @@ test "rsa private key: parse, derive public, e=65537 (ssh-keygen oracle)" {
   }
   assert_eq(pk.public().fingerprint(), RSA_FP)
   assert_eq(pk.public().to_line("mbw-test-rsa"), RSA_LINE)
+}
+
+///|
+test "OpenSSH armor: LF and CRLF preserve the same public key and comment" {
+  for text in [ED25519_PRIVATE, RSA_PRIVATE] {
+    let (key, comment) = parse_openssh_private_with_comment(text)
+    let crlf = text.replace_all(old="\n", new="\r\n")
+    let (other, other_comment) = parse_openssh_private_with_comment(crlf)
+    assert_eq(other.public().fingerprint(), key.public().fingerprint())
+    assert_eq(other_comment, comment)
+  }
 }
 
 ///|

@@ -508,26 +508,14 @@ fn prepare_ssh_keys(
   sealing_key : SessionKeys,
 ) -> (Array[SealedSshKey], String) raise SealError {
   let result = load_ssh_keys(sync, vault_keys)
-  let ssh_keys = []
-  for key in result.keys {
-    ssh_keys.push(seal_key(sealing_key, key.priv_, key.comment))
+  let ssh_keys = result.keys.map(key => {
+    seal_key(sealing_key, key.priv_, key.comment)
+  })
+  let lines = ["ok"]
+  for (id, reason) in result.failed {
+    lines.push("warning: \{id}: \{reason}")
   }
-  (ssh_keys, format_warnings(result.failed))
-}
-
-///|
-/// Format load failures as "ok\nwarning: id: reason" lines (H-5 fix).
-fn format_warnings(failed : Array[(String, String)]) -> String {
-  if failed.length() == 0 {
-    "ok"
-  } else {
-    let parts : Array[String] = ["ok"]
-    for (id, reason) in failed {
-      parts.push("warning: \{id}: \{reason}")
-    }
-    // L-R3-5: join instead of manual O(n²) concatenation
-    parts.join("\n")
-  }
+  (ssh_keys, lines.join("\n"))
 }
 
 ///|
@@ -552,10 +540,8 @@ pub fn handle_agent_request(
   }
 }
 
-///| Sign with policy check + audit record + sealed key unseal.
-
 ///|
-/// The unsealed plaintext key exists only in this function's scope.
+/// Authorize the public identity before unsealing, and audit the final result.
 fn sign_with_policy_and_seal(
   rt : AgentRuntime,
   session : VaultSession,
@@ -563,34 +549,32 @@ fn sign_with_policy_and_seal(
   data : Bytes,
   flags : UInt32,
 ) -> @msg.AgentResponse {
-  for sk in session.ssh_keys {
-    if sk.blob == key_blob {
-      let fp = sk.public.fingerprint()
-      // H-8: policy check before unsealing
-      if rt.policy.check(fp, @policy.Sign) is RequireApproval(_) {
-        let _ = rt.audit.record(fp, "sign", "pending", "denied")
-        return @msg.Failure
-      }
-      let key = unseal_key(session.sealing_key, sk) catch {
-        _ => {
-          let _ = rt.audit.record(fp, "sign", "auto", "unseal-failed")
-          return @msg.Failure
-        }
-      }
-      let sig = try {
-        match key {
-          @keys.Ed25519(seed, _) => @keys.sign_ed25519(seed, data)
-          @keys.Rsa(n, e, d, _, _) => @keys.sign_rsa(n, e, d, data, flags)
-        }
-      } catch {
-        _ => {
-          let _ = rt.audit.record(fp, "sign", "auto", "sign-failed")
-          return @msg.Failure
-        }
-      }
-      let _ = rt.audit.record(fp, "sign", "auto", "ok")
-      return @msg.SignResponse(sig)
+  guard session.ssh_keys.iter().find_first(key => key.blob == key_blob)
+    is Some(sk) else {
+    return @msg.Failure
+  }
+  let fp = sk.public.fingerprint()
+  if rt.policy.check(fp, @policy.Sign) is RequireApproval(_) {
+    ignore(rt.audit.record(fp, "sign", "pending", "denied"))
+    return @msg.Failure
+  }
+  let key = unseal_key(session.sealing_key, sk) catch {
+    _ => {
+      ignore(rt.audit.record(fp, "sign", "auto", "unseal-failed"))
+      return @msg.Failure
     }
   }
-  @msg.Failure
+  let sig = try {
+    match key {
+      @keys.Ed25519(seed, _) => @keys.sign_ed25519(seed, data)
+      @keys.Rsa(n, e, d, _, _) => @keys.sign_rsa(n, e, d, data, flags)
+    }
+  } catch {
+    _ => {
+      ignore(rt.audit.record(fp, "sign", "auto", "sign-failed"))
+      return @msg.Failure
+    }
+  }
+  ignore(rt.audit.record(fp, "sign", "auto", "ok"))
+  @msg.SignResponse(sig)
 }
