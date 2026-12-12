@@ -24,7 +24,6 @@ fn control_item_read(
   payload : String,
   list~ : Bool,
 ) -> String {
-  rt.check_timeout()
   guard rt.active is Some(session) else { return "ERROR vault locked" }
   guard !session.ssh_only else {
     return "ERROR SSH-only session; full vault unlock required"

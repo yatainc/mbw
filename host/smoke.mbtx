@@ -1,29 +1,110 @@
 ----
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
-  "moonbitlang/core/env",
 }
 ----
-///| Verify loop #0: run the built native binary and assert its version.
-///| Usage: nix develop -c moon run --target native host/smoke.mbtx
+
+///|
+/// Run both native binaries with an isolated HOME and no server or credentials.
 async fn main {
-  let binary = "./_build/native/debug/build/cmd/mbw/mbw.exe"
-  let result = @process.run(
-    binary,
-    ["version"],
-    stdout = @process.Collect,
-    stderr = @process.Collect,
+  let build = "./_build/native/debug/build/cmd"
+  let agent = build + "/mbw-agent/mbw-agent.exe"
+  let tmp = @process.run(
+    "mktemp",
+    ["-d", "/tmp/mbw-smoke-XXXXXXXX"],
+    stdout=@process.Collect,
   )
-  if result.exit_code != 0 {
-    println("FAIL: exit \{result.exit_code}")
-    println("stderr: \{result.stderr_text()}")
-    @env.exit(1)
+  assert_eq(tmp.exit_code, 0)
+  let home = tmp.stdout_text().trim().to_owned()
+  defer @fs.remove(home, recursive=true)
+  let env = { "HOME": home }
+  async fn invoke(
+    program : String,
+    args : Array[String],
+    exit : Int32,
+  ) -> String {
+    let result = @process.run(
+      program,
+      args,
+      inherit_env=false,
+      extra_env=env,
+      stdin=@process.Empty,
+      stdout=@process.Collect,
+      stderr=@process.Discard,
+    )
+    assert_eq(result.exit_code, exit)
+    result.stdout_text()
   }
-  let out = result.stdout_text()
-  if out != "mbw 0.1.0 (pre-alpha)\n" {
-    println("FAIL: unexpected stdout: \{out}")
-    @env.exit(1)
+  let binary = build + "/mbw/mbw.exe"
+  async fn cli(args : Array[String]) -> String {
+    invoke(binary, args, 0)
   }
-  println("smoke: OK — version matches")
+  assert_eq(cli(["version"]), "mbw 0.1.0 (pre-alpha)\n")
+  ignore(invoke(agent, ["--config", "/dev/null"], 1))
+  ignore(invoke(agent, ["--config"], 2))
+
+  let dir = home + "/.config/mbw"
+  let configured = dir + "/configured.sock"
+  let explicit = dir + "/explicit.sock"
+  ignore(cli(["config", "set", "base_url", "https://vault.example.com"]))
+  ignore(cli(["config", "set", "email", "fixture@example.com"]))
+  ignore(cli(["config", "set", "socket_path", configured]))
+  assert_eq(
+    cli(["preflight"]),
+    "agent: not running\nconfig: ok\nstatus: ready — try: mbw unlock\n",
+  )
+  @async.with_timeout(10000) <| () => {
+    @async.with_task_group() <| group => {
+      let agents = []
+      // Restart on the same sockets without waiting for the previous process to exit.
+      for
+        (args, expected) in [
+          ([], configured),
+          ([], configured),
+          (["--ssh-socket", explicit], explicit),
+        ] {
+        agents.push(
+          @process.spawn(
+            group,
+            agent,
+            args,
+            inherit_env=false,
+            extra_env=env,
+            stdout=@process.Discard,
+            stderr=@process.Discard,
+            no_wait=true,
+          ),
+        )
+        while !@fs.exists(dir + "/control.sock") {
+          @async.sleep(20)
+        }
+        let status = cli(["status"])
+        assert_true(status.has_prefix("locked;"))
+        assert_eq(
+          cli(["preflight"]),
+          "agent: running\nconfig: ok\nvault: \{status}status: ready — try: mbw unlock\n",
+        )
+        assert_true(@fs.exists(expected))
+        ignore(invoke(binary, ["config", "unset", "socket_path"], 1))
+        assert_true(
+          cli(["config", "show"]).contains("socket_path: " + configured),
+        )
+        assert_eq(cli(["stop-agent"]), "agent stopped\n")
+        assert_false(@fs.exists(expected))
+        assert_false(@fs.exists(dir + "/control.sock"))
+      }
+      for proc in agents {
+        assert_eq(proc.wait(), 0)
+      }
+    }
+  }
+  ignore(cli(["config", "unset", "socket_path"]))
+  assert_true(
+    cli(["config", "show"]).contains("socket_path: " + dir + "/agent.sock"),
+  )
+  println(
+    "smoke: OK — version, startup errors, socket selection and immediate restart",
+  )
 }

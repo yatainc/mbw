@@ -3,6 +3,9 @@ pub async fn handle_agent_control(
   rt : AgentRuntime,
   command : String,
 ) -> String {
+  // A peer may already have been waiting for a frame when another peer sent STOP.
+  guard rt.running else { return "ERROR agent stopping" }
+  rt.check_timeout()
   let (cmd, rest) = match command.split_once(" ") {
     Some((verb, argument)) => (verb.to_owned(), argument.to_owned())
     None => (command, "")
@@ -524,6 +527,7 @@ pub fn handle_agent_request(
   rt : AgentRuntime,
   body : Bytes,
 ) -> @msg.AgentResponse {
+  rt.check_timeout()
   guard rt.active is Some(session) else { return @msg.Failure }
   let req : @msg.AgentRequest = @msg.parse_request(body) catch {
     _ => return @msg.Failure

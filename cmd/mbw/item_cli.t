@@ -9,6 +9,15 @@ Never contact a user's running agent.
   edit
   delete
   $ (for cmd in keys list get password username note totp create edit delete; do out=$(mbw.exe "$cmd" item); test "$?" = 1 && test "${out%%$'\n'*}" = "unknown command: $cmd" || exit 1; done)
+  $ for cmd in login unlock lock status sync stop-agent preflight; do mbw.exe "$cmd" --unexpected; done
+  error: usage: mbw login
+  error: usage: mbw unlock
+  error: usage: mbw lock
+  error: usage: mbw status
+  error: usage: mbw sync
+  error: usage: mbw stop-agent
+  error: usage: mbw preflight
+  [1]
   $ mbw.exe item get fixture --fields password
   error: invalid item read arguments; password/note require --reveal; see mbw help
   [1]
@@ -18,3 +27,25 @@ Never contact a user's running agent.
   $ mbw.exe item list --title fixture
   error: agent not running
   [1]
+
+Account settings from copy/paste or a manually edited JSON file.
+
+  $ mbw.exe config set base_url https://vault.example.com
+  $ mbw.exe config set email '  fixture@example.com  '
+  $ mbw.exe config show | grep '^email:'
+  email: fixture@example.com
+  $ mbw.exe config set email '   '
+  error: could not update or read settings (check the value, config file, and stop-agent)
+  [1]
+  $ printf '%s' '{"base_url":"https://vault.example.com","email":"  fixture@example.com  "}' > .config/mbw/config.json
+  $ mbw.exe config show | grep '^email:'
+  email: fixture@example.com
+  $ printf '%s' '{"base_url":"https://vault.example.com","email":""}' > .config/mbw/config.json
+  $ mbw.exe preflight
+  error: missing field: email
+  agent: not running
+  config: error
+  [1]
+  $ printf '%s' '{"base_url":"https://vault.example.com","email":"first@example.com","email":"second@example.com"}' > .config/mbw/config.json
+  $ mbw.exe preflight | grep '^config:'
+  config: error

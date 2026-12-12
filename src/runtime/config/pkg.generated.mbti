@@ -6,15 +6,27 @@ import {
 }
 
 // Values
+pub const DEFAULT_ACCEPT_INTERVAL_MS : Int32 = 20
+
+pub const DEFAULT_LOCK_TIMEOUT : Int32 = 3600
+
 pub fn config_to_json(Config) -> @json.Json
+
+pub fn default_config_path() -> String
 
 pub fn default_control_socket_path(String) -> String
 
 pub fn default_ssh_socket_path(String) -> String
 
+pub async fn load(String) -> Result[Config, String]
+
 pub fn parse_config(@json.Json) -> Config raise ConfigError
 
 pub async fn read_password(String?, String?) -> String raise ConfigError
+
+pub fn valid_base_url(String) -> Bool
+
+pub fn valid_socket_path(String) -> Bool
 
 // Errors
 pub suberror ConfigError {
@@ -23,6 +35,7 @@ pub suberror ConfigError {
 }
 
 // Types and methods
+#derive(@json.ToJson)
 pub(all) struct Config {
   base_url : String
   email : String

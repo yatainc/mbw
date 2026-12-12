@@ -1,5 +1,11 @@
 ///|
-/// The mbw configuration.
+pub const DEFAULT_LOCK_TIMEOUT = 3600
+
+///|
+pub const DEFAULT_ACCEPT_INTERVAL_MS = 20
+
+///|
+#derive(ToJson)
 pub(all) struct Config {
   /// Vaultwarden / Bitwarden server base URL (e.g. "http://127.0.0.1:8443").
   base_url : String
@@ -14,13 +20,31 @@ pub(all) struct Config {
 }
 
 ///|
-
-///|
 pub suberror ConfigError {
   /// JSON parse error or missing required field.
   BadConfig(String)
   /// The password source was invalid (env var not set, file not readable).
   PasswordSource(String)
+}
+
+///|
+pub fn default_config_path() -> String {
+  @env.get_env_var("HOME").unwrap_or(".") + "/.config/mbw/config.json"
+}
+
+///|
+/// Both preflight and daemon startup must agree on the effective settings.
+pub async fn load(path : String) -> Result[Config, String] {
+  let text = @fs.read_text(path) catch {
+    _ => return Err("cannot read config \{path}")
+  }
+  let json = @json.parse(text, reject_duplicate_keys=true) catch {
+    _ => return Err("invalid JSON in \{path}")
+  }
+  Ok(parse_config(json)) catch {
+    BadConfig(message) => Err(message)
+    _ => Err("config parse failed")
+  }
 }
 
 ///|
@@ -33,38 +57,52 @@ pub fn parse_config(j : @json.Json) -> Config raise ConfigError {
       raise BadConfig("missing field: \{key}")
     }
   }
-  let get_int = (key : String, default : Int32) => {
-    if j is Object(obj) && obj.get(key) is Some(Number(n, ..)) {
-      n.to_int()
-    } else {
-      default
+  let get_int = (key : String, default : Int32, minimum : Int32) => {
+    guard j is Object(obj) && obj.get(key) is Some(value) else {
+      return default
     }
+    let n : Int32 = @json.from_json(value) catch {
+      _ => raise BadConfig("expected integer: \{key}")
+    }
+    guard n >= minimum else {
+      raise BadConfig("\{key} must be at least \{minimum}")
+    }
+    n
   }
   let base_url = get_str("base_url")
-  if !validate_scheme(base_url) {
+  if !valid_base_url(base_url) {
     raise BadConfig(
       "base_url must be an HTTPS URL (HTTP is only allowed for loopback)",
     )
   }
+  let email = get_str("email").trim()
+  guard !email.is_empty() else { raise BadConfig("missing field: email") }
   {
     base_url,
-    email: get_str("email"),
+    email: email.to_owned(),
     socket_path: match j {
-      Object(obj) =>
-        if obj.get("socket_path") is Some(String(path)) {
-          path
-        } else {
-          ""
-        }
+      { "socket_path": String(""), .. } => ""
+      { "socket_path": String(path), .. } if valid_socket_path(path) => path
+      { "socket_path": _, .. } =>
+        raise BadConfig("socket_path must be an absolute file path")
       _ => ""
     },
-    lock_timeout: get_int("lock_timeout", 3600),
-    accept_interval_ms: get_int("accept_interval_ms", 20),
+    lock_timeout: get_int("lock_timeout", DEFAULT_LOCK_TIMEOUT, 0),
+    accept_interval_ms: get_int(
+      "accept_interval_ms",
+      DEFAULT_ACCEPT_INTERVAL_MS,
+      1,
+    ),
   }
 }
 
 ///|
-fn validate_scheme(url : String) -> Bool {
+pub fn valid_socket_path(path : String) -> Bool {
+  path.has_prefix("/") && !path.has_suffix("/") && !path.contains("\u0000")
+}
+
+///|
+pub fn valid_base_url(url : String) -> Bool {
   guard url.split_once("://") is Some((scheme, rest)) else { return false }
   if rest.contains("?") ||
     rest.contains("#") ||
@@ -99,13 +137,7 @@ fn validate_scheme(url : String) -> Bool {
 ///|
 /// Serialize a config to JSON.
 pub fn config_to_json(c : Config) -> @json.Json {
-  let m : Map[String, @json.Json] = Map([])
-  m.set("base_url", @json.to_json(c.base_url))
-  m.set("email", @json.to_json(c.email))
-  m.set("socket_path", @json.to_json(c.socket_path))
-  m.set("lock_timeout", @json.to_json(c.lock_timeout))
-  m.set("accept_interval_ms", @json.to_json(c.accept_interval_ms))
-  @json.to_json(m)
+  ToJson::to_json(c)
 }
 
 ///| Load the master password from one of three sources:
@@ -151,14 +183,8 @@ pub async fn read_password(
   }
 }
 
-///| Simple synchronous read for CLI password input.
-
-///| M-R3-6: single source of truth for socket paths.
-
-///| socket_path in the config is the SSH agent socket.
-
 ///|
-/// control socket is derived (same directory, .control suffix).
+/// Configuring the SSH socket does not move the control socket.
 pub fn default_ssh_socket_path(home : String) -> String {
   home + "/.config/mbw/agent.sock"
 }

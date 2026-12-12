@@ -2,14 +2,12 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/string",
   "moonbitlang/core/env",
-  "moonbitlang/core/json",
   "moonbitlang/core/async",
-  "moonbitlang/core/async/fs",
   "moonbitlang/core/async/raw_fd",
-  "moonbitlang/core/async/types",
   "mbw/mbw/src/runtime/config",
   "mbw/mbw/src/runtime/daemon",
   "mbw/mbw/src/ssh/msg",
+  "mbw/mbw/src/ssh/wire",
   "mbw/mbw/src/ssh/uds",
 }
 
@@ -18,9 +16,7 @@ pkgtype(kind: "executable")
 options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
-    "moonbitlang/core/async/fs",
     "moonbitlang/core/async/raw_fd",
-    "moonbitlang/core/async/types",
   ],
 )
 

@@ -71,130 +71,66 @@ fn fail_with(msg : String) -> Int32 {
 }
 
 ///|
-/// Default paths.
-fn control_socket_path() -> String {
-  let home = match @env.get_env_var("HOME") {
-    Some(h) => h
-    None => "."
-  }
-  @config.default_control_socket_path(home)
-}
-
-///|
-fn config_path() -> String {
-  let home = match @env.get_env_var("HOME") {
-    Some(h) => h
-    None => "."
-  }
-  home + "/.config/mbw/config.json"
-}
-
-///| Send a single control command to the agent and read the response.
-
-///|
-/// Returns None if the agent is not running.
-async fn send_control(command : String) -> String? {
-  let path = control_socket_path()
-  let stream = @uds.uds_connect(path) catch { _ => return None }
+/// A connection error means nothing was sent. After connecting, a missing
+/// reply cannot tell us whether a mutation took effect.
+async fn exchange_control(
+  command : String,
+  path~ : String = @config.default_control_socket_path(
+    @env.get_env_var("HOME").unwrap_or("."),
+  ),
+) -> String? raise @uds.UdsError {
+  let stream = @uds.uds_connect(path)
   defer stream.close()
-  let body = @utf8.encode(command)
-  let header = "\{body.length()}\n"
-  stream.write(@utf8.encode(header)) catch {
-    _ => return None
+  try {
+    let body = @utf8.encode(command)
+    stream.write(@utf8.encode("\{body.length()}\n"))
+    stream.write(body)
+    guard stream.read_until(b"\n") is Some(hdr) && hdr.length() <= 8 else {
+      return None
+    }
+    let len = @string.parse_int(@utf8.decode(hdr).trim())
+    guard len >= 0 && len <= 1048576 else { return None }
+    Some(@utf8.decode(stream.read_exactly(len)))
+  } catch {
+    _ => None
   }
-  stream.write(body) catch {
-    _ => return None
-  }
-  guard (stream.read_until(b"\n") catch { _ => None }) is Some(hdr) &&
-    hdr.length() <= 8 else {
-    return None
-  }
-  let len = @string.parse_int(@utf8.decode(hdr).trim()) catch {
-    _ => return None
-  }
-  if len < 0 || len > 1048576 {
-    return None
-  }
-  let body = stream.read_exactly(len) catch { _ => return None }
-  let response = @utf8.decode(body) catch { _ => return None }
-  Some(response)
 }
 
-///| Send a control command; if the agent is not running, return None
-
 ///|
-/// and the caller falls back to one-shot mode.
+async fn send_control(command : String) -> String? {
+  exchange_control(command) catch {
+    _ => None
+  }
+}
 
 ///|
 /// Check if the agent is running.
 async fn agent_running() -> Bool {
-  let r = send_control("PING")
-  r is Some("pong")
+  send_control("PING") == Some("pong")
 }
 
 ///|
-/// Load config for one-shot mode.
-async fn load_config() -> @config.Config? {
-  let path = config_path()
-  let content = @fs.read_text(path) catch {
-    _ => {
-      println("error: cannot read config \{path}")
-      return None
-    }
-  }
-  let j = @json.parse(content) catch {
-    _ => {
-      println("error: invalid JSON in \{path}")
-      return None
-    }
-  }
-  Some(@config.parse_config(j)) catch {
-    BadConfig(msg) => {
-      println("error: \{msg}")
-      None
-    }
-    _ => {
-      println("error: config parse failed")
-      None
-    }
-  }
-}
-
-///| Send a control command, print the response, and compute the exit
-
-///| code (0 on success, 1 on ERROR / agent down). When `ok_msg` is given
-
-///| and the response is not an error, prints `ok_msg` instead of the raw
-
-///|
-/// response (LOCK -> "locked", SYNC -> "synced", ...).
-async fn control_command(command : String, ok_msg? : String) -> Int32 {
-  report_control(send_control(command), ok_msg?)
+async fn control_command(command : String, ok_msg~ : String) -> Int32 {
+  report_control(send_control(command), ok_msg~)
 }
 
 ///|
-fn report_control(response : String?, ok_msg? : String) -> Int32 {
+fn report_control(response : String?, ok_msg~ : String) -> Int32 {
   match response {
-    Some(r) => {
-      if r.has_prefix("ERROR") {
-        println(r)
-        return 1
-      }
-      if ok_msg is Some(msg) {
-        if r == "ok" {
-          println(msg)
-        } else if r.split_once("\n") is Some(("ok", warnings)) {
-          println("\{msg}\n\{warnings}")
-        } else {
-          return fail_with("unexpected agent response")
-        }
-      } else {
-        println(r)
-      }
-      0
+    None => return fail_with("agent not running")
+    Some("ok") => println(ok_msg)
+    Some(r) if r.has_prefix("ERROR") => {
+      println(r)
+      return 1
     }
-    None => fail_with("agent not running")
+    Some(r) => {
+      guard r.strip_prefix("ok\n") is Some(warnings) else {
+        return fail_with("unexpected agent response")
+      }
+      println("\{ok_msg}\n\{warnings}")
+    }
   }
+  0
 }
 
 ///|
@@ -288,12 +224,8 @@ async fn unlock() -> Int32 {
 
 ///|
 async fn cli_main() -> Int32 {
-  let all_args = @env.args()
-  let args : Array[String] = []
-  for i = 1; i < all_args.length(); i = i + 1 {
-    args.push(all_args[i])
-  }
-  if args.length() < 1 {
+  let args = @env.args()[1:].to_owned()
+  if args.is_empty() {
     usage()
     return 0
   }
@@ -307,24 +239,16 @@ async fn cli_main() -> Int32 {
       usage()
       0
     }
-    "login" =>
-      if args.length() == 1 {
-        password_command("LOGIN", "logged in")
-      } else {
-        fail_with("usage: mbw login")
-      }
-    "unlock" =>
-      if args.length() == 1 {
-        unlock()
-      } else {
-        fail_with("usage: mbw unlock")
-      }
-    "lock" =>
-      if args.length() == 1 {
-        control_command("LOCK", ok_msg="locked")
-      } else {
-        fail_with("usage: mbw lock")
-      }
+    "login"
+    | "unlock"
+    | "lock"
+    | "status"
+    | "sync"
+    | "stop-agent"
+    | "preflight" if args.length() != 1 => fail_with("usage: mbw \{cmd}")
+    "login" => password_command("LOGIN", "logged in")
+    "unlock" => unlock()
+    "lock" => control_command("LOCK", ok_msg="locked")
     "touchid" =>
       match args {
         ["touchid", "enable"] => password_command("TOUCHID_SETUP", "unlocked")
@@ -357,22 +281,21 @@ async fn cli_main() -> Int32 {
     "stop-agent" => control_command("STOP", ok_msg="agent stopped")
     "config" => config_command(args)
     "preflight" => {
-      let running = agent_running()
-      let cfg = load_config()
-      println("agent: \{if running { "running" } else { "not running" }}")
-      println("config: \{if cfg is Some(_) { "ok" } else { "error" }}")
-      if running {
-        match send_control("STATUS") {
-          Some(st) => println("vault: \{st}")
-          None => println("vault: unknown")
-        }
+      let status = send_control("STATUS")
+      let cfg = @config.load(@config.default_config_path())
+      if cfg is Err(reason) {
+        println("error: \{reason}")
       }
-      if cfg is Some(_) {
-        println("status: ready — try: mbw unlock")
-        0
-      } else {
-        1
+      println(
+        "agent: \{if status is Some(_) { "running" } else { "not running" }}",
+      )
+      println("config: \{if cfg is Ok(_) { "ok" } else { "error" }}")
+      if status is Some(st) {
+        println("vault: \{st}")
       }
+      guard cfg is Ok(_) else { return 1 }
+      println("status: ready — try: mbw unlock")
+      0
     }
     _ => {
       println("unknown command: \{cmd}")
@@ -415,7 +338,7 @@ async fn ensure_agent() -> Bool {
     _ => return false
   }
   // Wait for the agent to come up
-  for i = 0; i < 30; i = i + 1 {
+  for _ in 0..<30 {
     if agent_running() {
       return true
     }

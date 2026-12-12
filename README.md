@@ -51,7 +51,7 @@ mbw item get 'Example' --otp
 mbw item get 'Git signing' --fields public-key
 ```
 
-Use `mbw item list --category ssh-key` for stored vault items. `ssh-add -l` lists the identities advertised by the agent selected via `SSH_AUTH_SOCK`; to target mbw explicitly with its default socket, run `SSH_AUTH_SOCK="$HOME/.config/mbw/agent.sock" ssh-add -l`. If you customized `socket_path`, use that path instead. Listing is not proof of signing permission: use `ssh-add -T public-key.pub` on the same socket to verify signing. There is no private-key field output.
+Use `mbw item list --category ssh-key` for stored vault items. `ssh-add -l` lists the identities advertised by the agent selected via `SSH_AUTH_SOCK`; to target mbw explicitly with its default socket, run `SSH_AUTH_SOCK="$HOME/.config/mbw/agent.sock" ssh-add -l`. To change only the SSH socket, stop the agent and run `mbw config set socket_path "$HOME/.config/mbw/signing.sock"`. Set `SSH_AUTH_SOCK` to the same absolute path. An explicit `mbw-agent --ssh-socket` takes precedence; `mbw config unset socket_path` restores the default. Listing is not proof of signing permission: use `ssh-add -T public-key.pub` on the same socket to verify signing. There is no private-key field output.
 
 ```sh
 mbw item create --category login --title 'Example' --username alice --folder Work --uri https://example.org

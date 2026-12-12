@@ -99,6 +99,10 @@ async test "daemon: timeout preserves the offline enrollment" {
   rt.check_timeout_at(session.unlocked_at + 1001L)
   assert_true(rt.active is None)
   assert_true(rt.touchid_cache is Some(_))
+  // A request after waking from sleep can precede the next timer tick.
+  let expired = test_session(rt)
+  rt.active = Some({ ..expired, unlocked_at: 0L, })
+  assert_true(handle_agent_control(rt, "STATUS").has_prefix("locked;"))
 }
 
 ///|
@@ -138,8 +142,9 @@ test "daemon: lists and signs with sealed vault keys only when policy allows" {
   assert_eq(event.action, "sign")
   assert_eq(event.approval, "auto")
   assert_eq(event.result, "ok")
-  rt.lock()
+  rt.active = Some({ ..session, unlocked_at: 0L, })
   assert_true(handle_agent_request(rt, request) is @msg.Failure)
+  assert_true(rt.active is None)
 }
 
 ///|

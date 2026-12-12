@@ -75,7 +75,6 @@ async fn control_write(
   payload : String,
   resolve~ : Bool,
 ) -> String {
-  rt.check_timeout()
   guard rt.active is Some(session) else { return "ERROR write: vault locked" }
   guard !session.ssh_only else {
     return "ERROR write: full vault unlock required"
