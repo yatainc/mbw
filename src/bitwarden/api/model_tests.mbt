@@ -102,6 +102,38 @@ test "sync: profile + one ssh key entry, mixed case" {
 }
 
 ///|
+test "sync: null deletion dates are live; missing nested fields stay absent" {
+  let data = parse_sync({
+    "Profile": { "Key": "k", "PrivateKey": "p" },
+    "ciphers": [
+      {
+        "Id": "today",
+        "name": "n",
+        "Type": 1,
+        "DeletedDate": null,
+        "Login": { "Username": "u", "password": "p", "Totp": "t" },
+      },
+      { "id": "trash", "type": 2, "deletedDate": "2025-01-01T00:00:00Z" },
+      { "id": "note", "type": 2, "name": "n", "Notes": "text" },
+    ],
+  })
+  assert_true(
+    data.cipher_entries[:]
+    is [
+      {
+        id: "today",
+        login_username: Some("u"),
+        login_password: Some("p"),
+        login_totp: Some("t"),
+        ssh_private_key: None,
+        ..
+      },
+      { id: "note", note: Some("text"), login_username: None, .. },
+    ],
+  )
+}
+
+///|
 test "sync: missing profile key is an error" {
   let outcome : String = try {
     let _ = parse_sync(parse_ok("{\"profile\": {}, \"Ciphers\": []}"))

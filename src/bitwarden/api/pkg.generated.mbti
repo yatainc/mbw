@@ -27,6 +27,8 @@ pub async fn prelogin(Endpoints, String) -> PreloginRes raise HttpError
 
 pub fn refresh_grant_body(String, String) -> String
 
+pub async fn refresh_session(Endpoints, String) -> RefreshRes raise HttpError
+
 pub async fn sync(Endpoints, String) -> SyncData raise HttpError
 
 pub async fn sync_raw(Endpoints, String) -> @json.Json raise HttpError
@@ -51,6 +53,7 @@ pub suberror ApiError {
 pub suberror HttpError {
   RequestFailed(String)
   Status(Int32)
+  RefreshRejected
   TotpRequired
   UnsupportedTwoFactor
   BadResponse(String)
@@ -68,6 +71,11 @@ pub(all) struct PreloginRes {
   kdf_iterations : Int32
   kdf_memory : Int32?
   kdf_parallelism : Int32?
+}
+
+pub(all) struct RefreshRes {
+  access_token : String
+  refresh_token : String?
 }
 
 #derive(@debug.Debug, @json.FromJson, @json.ToJson)

@@ -27,6 +27,7 @@ ssh-agent ソケットを提供し、git コミット署名(SSH signing)を供�
 | ソケットの信頼境界 | SSH/control とも自分の UID が所有する `0700` の専用ディレクトリと `0600` のソケットを使う。他 UID による経路の差し替えと、意図しない symlink を拒否する。接続そのものの相手 UID を照合する(macOS `getpeereid`、Linux `SO_PEERCRED`)。起動を排他し、確認できた残骸と自分の bind だけを回収する。同じ UID のアプリは識別しない。ポリシーは鍵×操作、監査の peer は `unknown` |
 | 設定 | JSON 1 ファイル。CLIは `config show` / `config set` / `config unset`。パスワードを設定項目にしない。`lock_timeout` は0以上、`accept_interval_ms` は1以上の整数。数値の既定値は省略時のみ使用する。メールは前後の空白を除去し空値を拒否。SSHソケットは `--ssh-socket` → `socket_path`（絶対パス）→ 既定値の順で選ぶ。controlソケットは移動しない。`stop-agent` は両ソケットを解放してから成功を返す |
 | 項目のOTP | `item get --otp` はBase32または `otpauth://totp/` のSHA1を扱う。空のシードや非対応の方式を既定値のコードで代用しない |
+| 通信失敗 | APIのHTTP要求は接続・本文受信を含め1回60秒まで。書き込みのタイムアウトは結果不明として再送しない。refresh時に単なるHTTP 401だけでは保存済みのrefresh tokenを削除しない |
 | HTTPS trust | 既定はMoonBitランタイムの信頼ストア。専用CAを使う場合のみデーモン環境の `MBW_CA_FILE` でPEMを指定（ホスト名検証は維持）。照合を無効化しない |
 | クライアントバージョン | sync リクエストは新しめのバージョンを広告(Vaultwarden の SSH 鍵 gating 回避) |
 | SSH鍵のロード | agentはvault経由のみ。ローカル鍵ファイルを直接ロードする `--key` モードは持たない。OpenSSH E2Eは隔離したVaultwardenのテスト鍵で実施 |

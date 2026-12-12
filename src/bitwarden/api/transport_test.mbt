@@ -167,6 +167,80 @@ async test "token endpoint classifies challenges and sends only the selected cre
 }
 
 ///|
+async test "refresh grant rotates optionally and rejects only authoritative invalid_grant" {
+  let server = @http.Server(@socket.Addr::parse("127.0.0.1:0"))
+  defer server.close()
+  let ep : @api.Endpoints = {
+    api: "",
+    identity: "http://127.0.0.1:\{server.addr.port}/identity",
+  }
+  let rejection = "{\"error\":\"invalid_grant\",\"error_description\":\"fixture-private\"}"
+  let cases = [
+    (200, "{\"access_token\":\"a\",\"refresh_token\":\"r\"}", "rotated"),
+    (200, "{\"access_token\":\"a\"}", "unchanged"),
+    (200, "{\"access_token\":\"a\",\"refresh_token\":null}", "unchanged"),
+    (200, "{\"refresh_token\":\"fixture-private\"}", "invalid access"),
+    (
+      200, "{\"access_token\":\"a\",\"refresh_token\":false}", "invalid rotation",
+    ),
+    (200, "fixture-private", "invalid JSON"),
+    (400, rejection, "rejected"),
+    (400, "{\"error_description\":\"invalid_grant\"}", "status"),
+    (400, "{\"error\":\"INVALID_GRANT\"}", "status"),
+    (400, "{\"error\":\"other\",\"error\":\"invalid_grant\"}", "status"),
+    (400, rejection + " ".repeat(16384), "status"),
+    (401, rejection, "status"),
+    (503, rejection, "status"),
+    (0, "", "disconnected"),
+  ]
+  @async.with_task_group() <| group => {
+    let _ = group.spawn(() => {
+      for (status, body, _) in cases {
+        let (conn, _) = server.accept()
+        defer conn.close()
+        let req = conn.read_request()
+        assert_true(req.meth == Post && req.path == "/identity/connect/token")
+        assert_true(
+          req.headers.get("Content-Type") ==
+          Some("application/x-www-form-urlencoded"),
+        )
+        assert_true(req.headers.get("Authorization") is None)
+        assert_true(
+          conn.read_all() ==
+          b"grant_type=refresh_token&client_id=cli&refresh_token=fixture%2B%26%3D",
+        )
+        if status != 0 {
+          conn.send_response(status, "Fixture")
+          conn.text.write(body)
+          conn.end_response()
+        }
+      }
+    })
+    for (status, _, expected) in cases {
+      let actual = try {
+        let res = @api.refresh_session(ep, "fixture+&=")
+        match (res.access_token, res.refresh_token) {
+          ("a", Some("r")) => "rotated"
+          ("a", None) => "unchanged"
+          _ => "unexpected"
+        }
+      } catch {
+        @api.RefreshRejected => "rejected"
+        @api.Status(s) if s == status => "status"
+        @api.HttpError::BadResponse("invalid JSON") => "invalid JSON"
+        @api.HttpError::BadResponse("refresh: invalid access token") =>
+          "invalid access"
+        @api.HttpError::BadResponse("refresh: invalid refresh token") =>
+          "invalid rotation"
+        @api.RequestFailed("request failed") => "disconnected"
+        _ => "unexpected"
+      }
+      assert_eq(actual, expected)
+    }
+  }
+}
+
+///|
 async test "reject unsafe cipher IDs before attempting transport" {
   let ep : @api.Endpoints = { api: "not-a-url", identity: "", }
   for id in ["", ".", "..", "a/b", "%2f", "a?b", "a#b"] {

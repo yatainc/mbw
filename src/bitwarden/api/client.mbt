@@ -1,33 +1,5 @@
-///| The Bitwarden HTTP API client (P1.9). Mirrors rbw `src/api.rs`:
-
-///| - prelogin: `POST <identity>/accounts/prelogin` (JSON)
-
-///| - login (password grant): `POST <identity>/connect/token`
-
-///|   (form-encoded; rbw's DEVICE_TYPE = 8)
-
-///| - login (client_credentials / API key): same endpoint — used by
-
-///|   `register`
-
-///| - sync: `GET <api>/sync` with a Bearer token and the client-version
-
-///|   header that makes Vaultwarden include SSH keys (rbw pins 2024.12.0)
-
 ///|
-
-///| The client is transport-light: request construction and response
-
-///| parsing are pure and testable; the HTTP calls go through
-
-///| core/async/http. Tests exercise the pure parts with fixtures; live
-
-///| calls are exercised in P2L.
-
-///| Client version advertised on sync — rbw uses "2024.12.0"; a newer
-
-///|
-/// value also passes Vaultwarden's gate (>= 2024.12.0).
+/// Vaultwarden only includes SSH items on sync for clients >= 2024.12.0.
 pub const CLIENT_VERSION : String = "2025.10.0"
 
 ///|
@@ -40,6 +12,7 @@ pub suberror HttpError {
   RequestFailed(String)
   /// Keep only the status; error bodies may contain credentials.
   Status(Int32)
+  RefreshRejected
   TotpRequired
   UnsupportedTwoFactor
   /// Response body or shape problems.
@@ -55,7 +28,10 @@ pub(all) struct Endpoints {
   identity : String
 }
 
-///| Build the identity/connect/token form body for the password grant.
+///|
+fn device_fields(id : String) -> String {
+  "&deviceType=\{DEVICE_TYPE}&deviceIdentifier=\{url_encode(id)}&deviceName=mbw&devicePushToken="
+}
 
 ///|
 /// Field order matches rbw's ConnectTokenReq serialization.
@@ -67,24 +43,17 @@ pub fn token_password_grant_body(
   totp? : String,
   remembered? : String,
 ) -> String {
-  let mut s : String = "grant_type=password&scope=api%20offline_access&username="
-  s = s + url_encode(email)
-  s = s + "&password=" + url_encode(password_hash_b64)
-  s = s + "&client_id=cli&deviceType=\{DEVICE_TYPE}"
-  s = s + "&deviceIdentifier=" + url_encode(device_id)
-  s = s + "&deviceName=mbw"
-  s = s + "&devicePushToken="
   // An explicit code supersedes a previously issued device token.
-  match (totp, remembered) {
+  let factor = match (totp, remembered) {
     (Some(code), _) =>
-      s +
-      "&twoFactorToken=" +
-      url_encode(code) +
-      "&twoFactorProvider=0&twoFactorRemember=1"
-    (None, Some(token)) =>
-      s + "&twoFactorToken=" + url_encode(token) + "&twoFactorProvider=5"
-    (None, None) => s + "&twoFactorToken=&twoFactorProvider="
+      "\{url_encode(code)}&twoFactorProvider=0&twoFactorRemember=1"
+    (None, Some(token)) => "\{url_encode(token)}&twoFactorProvider=5"
+    (None, None) => "&twoFactorProvider="
   }
+  "grant_type=password&scope=api%20offline_access&username=\{url_encode(email)}" +
+  "&password=\{url_encode(password_hash_b64)}&client_id=cli" +
+  device_fields(device_id) +
+  "&twoFactorToken=\{factor}"
 }
 
 ///|
@@ -95,65 +64,48 @@ pub fn token_client_credentials_body(
   client_secret : String,
   device_id : String,
 ) -> String {
-  let mut s : String = "grant_type=client_credentials&scope=api%20offline_access"
-  s = s + "&client_id=" + url_encode(client_id)
-  s = s + "&username=" + url_encode(email)
-  s = s + "&client_secret=" + url_encode(client_secret)
-  s = s + "&deviceType=\{DEVICE_TYPE}"
-  s = s + "&deviceIdentifier=" + url_encode(device_id)
-  s = s + "&deviceName=mbw"
-  s = s + "&devicePushToken="
-  s = s + "&twoFactorToken=&twoFactorProvider="
-  s
+  "grant_type=client_credentials&scope=api%20offline_access&client_id=\{url_encode(client_id)}" +
+  "&username=\{url_encode(email)}&client_secret=\{url_encode(client_secret)}" +
+  device_fields(device_id) +
+  "&twoFactorToken=&twoFactorProvider="
 }
 
 ///|
 /// Form body for the refresh-token grant.
 pub fn refresh_grant_body(client_id : String, refresh_token : String) -> String {
-  "grant_type=refresh_token&client_id=" +
-  url_encode(client_id) +
-  "&refresh_token=" +
-  url_encode(refresh_token)
+  "grant_type=refresh_token&client_id=\{url_encode(client_id)}&refresh_token=\{url_encode(refresh_token)}"
 }
 
 ///|
 /// Percent-encode for form bodies (RFC 3986 unreserved kept).
 pub fn url_encode(s : String) -> String {
-  // E-2 fix: Array+join instead of byte-by-byte String concat (O(n) vs O(n²))
-  let b = @utf8.encode(s)
-  let parts : Array[String] = []
-  for i = 0; i < b.length(); i = i + 1 {
-    let c = b[i]
-    if (c >= b'a' && c <= b'z') ||
-      (c >= b'A' && c <= b'Z') ||
-      (c >= b'0' && c <= b'9') ||
-      c == b'-' ||
-      c == b'.' ||
-      c == b'_' ||
-      c == b'~' {
-      parts.push(@utf8.decode(b[i:i + 1]) catch { _ => "" })
+  let out = StringBuilder(capacity=s.length())
+  let hex = b"0123456789ABCDEF"
+  for byte in @utf8.encode(s) {
+    let c = byte.to_char()
+    if c.is_ascii_alphabetic() ||
+      c.is_ascii_digit() ||
+      c is ('-' | '.' | '_' | '~') {
+      out.write_char(c)
     } else {
-      parts.push("%" + hex_byte(c))
+      out.write_char('%')
+      out.write_char(hex[byte.to_int() >> 4].to_char())
+      out.write_char(hex[byte.to_int() & 15].to_char())
     }
   }
-  parts.join("")
+  out.to_string()
 }
 
 ///|
-fn hex_byte(c : Byte) -> String {
-  let hex = "0123456789ABCDEF"
-  let hi = (c.to_int() >> 4) & 0xF
-  let lo = c.to_int() & 0xF
-  let b = @utf8.encode(hex)
-  let h : String = @utf8.decode(b[hi:hi + 1]) catch { _ => "0" }
-  let l : String = @utf8.decode(b[lo:lo + 1]) catch { _ => "0" }
-  h + l
+priv enum TokenGrant {
+  Password
+  Refresh
 }
 
 ///|
 // Vaultwarden 1.37.5 src/api/identity.rs: json_err_twofactor advertises
 // provider IDs in a legacy array and as keys in the newer metadata map.
-fn token_error(body : Bytes) -> HttpError {
+fn token_error(grant : TokenGrant, body : Bytes) -> HttpError {
   let j = @json.parse(
     @utf8.decode(body),
     max_nesting_depth=32,
@@ -163,6 +115,9 @@ fn token_error(body : Bytes) -> HttpError {
   }
   guard string_field(j, ["error"]) == Some("invalid_grant") else {
     return Status(400)
+  }
+  if grant is Refresh {
+    return RefreshRejected
   }
   match field(j, ["TwoFactorProviders2", "twoFactorProviders2"]) {
     Some(Object(m)) if !m.is_empty() =>
@@ -206,7 +161,8 @@ async fn request(
   headers : @http.Headers,
   body? : String,
   empty_response~ : Bool = false,
-  token_endpoint~ : Bool = false,
+  grant? : TokenGrant,
+  timeout_ms~ : Int32 = 60_000,
 ) -> Bytes raise HttpError {
   guard url.split_once("://") is Some((scheme, rest)) &&
     rest.split_once("/") is Some((authority, path)) else {
@@ -218,40 +174,32 @@ async fn request(
   } else {
     @tls.SystemRoot
   }
-  let conn = @http.ClientConnection(
-    "\{scheme}://\{authority}",
-    headers~,
-    trust~,
-  ) catch {
-    _ => raise RequestFailed("connection failed")
-  }
-  defer conn.close()
-  let (status, response) = try {
+  // Bound the whole exchange, including connect and body reads. Never replay a mutation.
+  let result : Result[Bytes, HttpError] = @async.with_timeout(timeout_ms, () => {
+    let conn = @http.ClientConnection(
+      "\{scheme}://\{authority}",
+      headers~,
+      trust~,
+    )
+    defer conn.close()
     conn.request(verb, "/" + path.to_owned())
     if body is Some(text) {
       conn.text.write(text)
     }
-    let response = conn.end_request()
-    (
-      response.code,
-      if response.code == 200 && !empty_response {
-        conn.read_all()
-      } else if token_endpoint && response.code == 400 {
-        read_challenge(conn)
-      } else {
-        b""
-      },
-    )
-  } catch {
+    match conn.end_request().code {
+      200 | 204 if empty_response => Ok(b"")
+      200 => Ok(conn.read_all())
+      400 if grant is Some(kind) => Err(token_error(kind, read_challenge(conn)))
+      status => Err(Status(status))
+    }
+  }) catch {
+    @async.TimeoutError => raise RequestFailed("request timed out")
     _ => raise RequestFailed("request failed")
   }
-  if token_endpoint && status == 400 {
-    raise token_error(response)
+  match result {
+    Ok(bytes) => bytes
+    Err(error) => raise error
   }
-  if status != 200 && !(empty_response && status == 204) {
-    raise Status(status)
-  }
-  response
 }
 
 ///|
@@ -260,9 +208,9 @@ async fn request_json(
   url : String,
   headers : @http.Headers,
   body? : String,
-  token_endpoint~ : Bool = false,
+  grant? : TokenGrant,
 ) -> Json raise HttpError {
-  let response = request(verb, url, headers, body?, token_endpoint~)
+  let response = request(verb, url, headers, body?, grant?)
   @json.parse(@utf8.decode(response)) catch {
     _ => raise BadResponse("invalid JSON")
   }
@@ -274,12 +222,12 @@ pub async fn prelogin(
   endpoints : Endpoints,
   email : String,
 ) -> PreloginRes raise HttpError {
-  let body : String = "{\"email\":" + json_string(email) + "}"
+  let body : Json = { "email": email }
   let j = request_json(
     Post,
     endpoints.identity + "/accounts/prelogin",
     { "Content-Type": "application/json", "Device-Type": "\{DEVICE_TYPE}" },
-    body~,
+    body=body.stringify(),
   )
   parse_prelogin(j) catch {
     _ => raise HttpError::BadResponse("prelogin: parse failed")
@@ -308,11 +256,42 @@ pub async fn login(
     endpoints.identity + "/connect/token",
     { "Content-Type": "application/x-www-form-urlencoded" },
     body~,
-    token_endpoint=true,
+    grant=Password,
   )
   parse_token(j) catch {
     _ => raise HttpError::BadResponse("token: parse failed")
   }
+}
+
+///|
+/// Refresh responses need not rotate the refresh token or contain a profile key.
+pub(all) struct RefreshRes {
+  access_token : String
+  refresh_token : String?
+}
+
+///|
+pub async fn refresh_session(
+  endpoints : Endpoints,
+  refresh_token : String,
+) -> RefreshRes raise HttpError {
+  let j = request_json(
+    Post,
+    endpoints.identity + "/connect/token",
+    { "Content-Type": "application/x-www-form-urlencoded" },
+    body=refresh_grant_body("cli", refresh_token),
+    grant=Refresh,
+  )
+  guard string_field(j, ["access_token"]) is Some(access_token) &&
+    access_token != "" else {
+    raise HttpError::BadResponse("refresh: invalid access token")
+  }
+  let rotation = match field(j, ["refresh_token"]) {
+    None | Some(Null) => None
+    Some(String(token)) if token != "" => Some(token)
+    _ => raise HttpError::BadResponse("refresh: invalid refresh token")
+  }
+  { access_token, refresh_token: rotation, }
 }
 
 ///| GET sync with the Bearer token and the client-version header that
@@ -338,9 +317,4 @@ pub async fn sync(
   parse_sync(j) catch {
     _ => raise HttpError::BadResponse("sync: parse failed")
   }
-}
-
-///|
-fn json_string(s : String) -> String {
-  @json.to_json(s).stringify()
 }
