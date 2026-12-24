@@ -1,5 +1,7 @@
 # mbw — MoonBit Bitwarden headless SSH-agent 実装計画(macOS 専用)
 
+> 初期計画の記録。現行の要件と受け入れ条件は [AGENTS.md](../../AGENTS.md) を参照してください。
+
 作成日: 2026-11-28(名前 mbw 確定 / **ターゲットは macOS(darwin)専用** / Touch ID unlock を主 unlock UX として統合)
 入力: `features-matrix.md`(機能要求)/ `agent-ux.md`(UX 設計)/ 本調査
 

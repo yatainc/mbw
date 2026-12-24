@@ -1,5 +1,7 @@
 # 1Password を参考にした agent 対応 UX 検討(自作 MoonBit Bitwarden SSH-agent 向け)
 
+> 過去の提案。コマンド例は現行 CLI と異なります。[利用手順](../../README.md)を参照してください。
+
 調査日: 2026-11-28
 出典: 1Password for Agents(2026-10 発表)/ Anthropic 提携(2026-07)/ Privileged Access / Environments / SSH Agent docs / "security principles guiding 1Password's approach to AI"
 

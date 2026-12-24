@@ -8,12 +8,13 @@ The normative scope is in [AGENTS.md §2](../AGENTS.md). The public commands are
 - [bw delete](https://github.com/bitwarden/clients/blob/cli-v2025.10.0/apps/cli/src/vault/delete.command.ts) defaults to trash; rbw's DELETE is destructive. Use **only** `PUT /ciphers/{id}/delete`; no permanent-delete mode. An item must resolve unambiguously; terminal confirmation is bound to its ID.
 - [bw cipher request](https://github.com/bitwarden/clients/blob/cli-v2025.10.0/libs/common/src/vault/models/request/cipher.request.ts) sends the observed revision. [Vaultwarden 1.37.5](https://github.com/dani-garcia/vaultwarden/blob/1.37.5/src/api/core/ciphers.rs) uses `encryptedFor` (account UUID, not organization UUID) and `lastKnownRevisionDate`. Its update check has a one-second tolerance and its trash endpoint is unconditional. Rechecking ID and revision before sending prevents edits to a changed selection during prompting, **not** all races between independent clients. Folder creation and item creation are two requests, not an atomic transaction.
 
-## Implementation sequence
+## What happens during a write
 
-1. Pin observable behavior with MoonBit tests derived from rbw's selectors/history and bw's wire operations, then exercise the unimplemented commands against an isolated Vaultwarden (Red).
-2. Add authenticated HTTP operations under `src/bitwarden/api`. CLI handles argument parsing, hidden terminal input and confirmation. Agent authorizes **online + full vault**, selects from a fresh encrypted sync response, then constructs and sends only the requested mutation. Reuse the existing TLS, key hierarchy, session and post-mutation sync paths (Green).
-3. Keep the read-only sync projection out of update request construction: use the original JSON and copy only the containers being modified. Keep/clear/replace input avoids writing plaintext editor files. Use the session revision to discard stale work; don't replay a request whose acknowledgement was lost. Retire a trashed SSH key locally and from its offline signing snapshot before sending the deletion. Selection, payload construction and HTTP transport are separate from orchestration.
-4. Simplify using JSON pattern matching, standard collections, authenticated field encryption and UTC formatting. Keep comments describing non-obvious compatibility and ordering constraints, not restatements of the code. Validate through the CLI and independent server reads rather than its success messages.
+1. The CLI handles hidden input and confirmation. The agent requires a full unlock, server authorization and a matching policy rule. For an edit or deletion it checks the selected ID, type and revision again after confirmation.
+2. The agent builds the payload from a fresh raw sync response, copying only the containers being modified. It preserves unknown fields, organization and item keys and encrypted password history. A stale session cannot publish a later response.
+3. Before submitting an edit or trash request, the agent retires the item from local reads and any protected cache. For an SSH item it also updates the signing identities. If retirement fails before submission, the request is not sent. If the outcome is uncertain the item may remain absent locally until sync.
+4. An expired access token can trigger a retry of the snapshot **GET**, not the mutation. After a lost acknowledgement, sync and inspect the result before deciding whether to retry. An agent connection failure before sending means the request was not submitted.
+5. If creation is acknowledged but the following sync fails, the CLI returns the created `id` and `syncPending: true` (and `publicKey` and `fingerprint` for SSH). Run `mbw sync`; do not repeat the creation.
 
 ## Verification
 

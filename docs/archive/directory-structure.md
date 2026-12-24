@@ -1,5 +1,7 @@
 # mbw ディレクトリ構成 — 設計と成長計画
 
+> 初期の設計案。現在の実装は [architecture.md](../architecture.md) を参照してください。
+
 作成日: 2026-11-28(P1.2 完了時点)
 参照実装: yatainc/mcpx(cli/core/native 分離)、riantr/moonbit_openssh(flat src + host 検証)
 方針: **ディレクトリツリーがアーキテクチャをそのまま語る。読者は構成を見ただけで

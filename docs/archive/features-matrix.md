@@ -1,10 +1,12 @@
 # Bitwarden CLI 系 3 実装 機能比較表(自作ツール要件叩き台)
 
+> 初期調査時の比較です。現在の仕様は [AGENTS.md](../../AGENTS.md) を参照してください。
+
 調査日: 2026-11-28 / 調査対象: 公式 bw CLI (cli-v2026.11.0), rbw 1.15.0, kierandrewett/bitwarden-ssh-agent (2026-07)
 
 ## A. 認証・セッション
 
-| 機能 | bw 公式 | rbw | kierandrewett | 
+| 機能 | bw 公式 | rbw | kierandrewett |
 |---|---|---|---|
 | ログイン方式: email+パスワード | ✅ | ✅ | —(bw に委譲) |
 | ログイン方式: API key(client_id/secret) | ✅ `login --apikey` + env | ✅ `register`(公式サーバーBOT検出対策で必須) | ✅ `bw login --apikey` を内部実行 |
@@ -84,7 +86,7 @@
 1. **ログイン: API key 認証のみ**(client_id/secret は env または config。TOTP 2FA は環境変数で渡せる)
    - 2FA は TOTP のみ対応。API key 認証は 2FA 回避兼 BOT 検出対策(bw/rbw/kier の 3 実装が全てこの路線)
 2. **unlock: master password は env / ファイル / stdin の 3 経路** — pinentry プロトコルは実装しない(bw の `--passwordenv/--passwordfile` を正式採用。rbw 最大の headless 弱点を最初から排除)
-3. **初期設計は読み取り専用**。現在の `add` / `edit` / `remove` の仕様は AGENTS.md §2、参照実装との差分は [vault-writes.md](vault-writes.md)。
+3. **初期設計は読み取り専用**。現行の書き込み操作は [AGENTS.md §2](../../AGENTS.md)、参照実装との差分は [vault-writes.md](../vault-writes.md)。
 4. **SSH 鍵アイテム対応**: private_key / public_key / fingerprint の復号と取得(`get sshkey <name>` + `--raw`)
 5. **ssh-agent サーブ**: Unix ソケット、標準プロトコル、Ed25519 + RSA-SHA2 署名(SHA-1 拒否)、ssh-add / ssh-keygen -Y sign / ssh 認証が通ること
 6. **デーモン**: `--no-daemonize`(systemd --user 用)とフォアグラウンド両対応。`refresh` 相当のホットリロード(control socket)は kierandrewett 方式を採用
