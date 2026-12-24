@@ -38,7 +38,9 @@ async test "cache publication is private and never follows or replaces an unsafe
   assert_eq(read(), b"\x00")
   assert_false(change(b"data", 1))
   @fs.chmod(name, 0o600)
-  @fs.write_text(stage, "unsafe", permission=0o644)
+  @fs.write_text(stage, "unsafe", permission=0o600)
+  // Set the unsafe mode after creation so a restrictive umask cannot mask it.
+  @fs.chmod(stage, 0o644)
   assert_false(change(b"", 2))
   assert_eq(@fs.read_text(stage), "unsafe")
   @fs.chmod(stage, 0o600)

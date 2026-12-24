@@ -42,7 +42,9 @@ async test "uds: duplicate startup must not replace the original listener" {
 async test "uds: listener rejects a non-private directory" {
   with_socket_dir("shared") <| dir => {
     let shared = dir + "/shared"
-    @fs.mkdir(shared, permission=0o755)
+    @fs.mkdir(shared, permission=0o700)
+    // mkdir alone would leave this directory private under umask 077.
+    @fs.chmod(shared, 0o755)
     let refused = try {
       let listener = @uds.UdsServer::listen(shared + "/agent.sock")
       listener.close()
