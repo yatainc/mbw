@@ -20,12 +20,25 @@ jobs:
       - name: Build and test
         run: |
           nix develop -c moon update
+          nix develop -c moon fmt --check
           nix develop -c moon check --target native --no-mbti --deny-warn
           nix develop -c moon build cmd/mbw cmd/mbw-agent --target native
-          nix develop -c moon test --target native --deny-warn
+          nix develop -c bash -c 'umask 077; moon test --target native --deny-warn'
 
-      - name: Protocol and OpenSSH transcripts
+      - name: Check library interfaces (including native-only UDS)
         run: |
+          nix develop -c moon info --target native
+          for manifest in src/*/*/moon.pkg; do
+            dir=${manifest%/*}
+            git ls-files --error-unmatch "$dir/pkg.generated.mbti"
+            cmp "$dir/pkg.generated.mbti" "_build/native/debug/check/$dir/${dir##*/}.mbti"
+          done
+          git diff --exit-code -- src
+
+      - name: OpenSSL, protocol and OpenSSH checks
+        run: |
+          nix develop -c moon run --target native host/gen_kdf_fixture.mbtx
+          nix develop -c moon run --target native host/gen_encstring_fixture.mbtx
           nix develop -c moon run --target native host/smoke.mbtx
           nix develop -c bash -c 'PATH="$PWD/_build/native/debug/build/cmd/mbw:$PATH" moon cram test -- cmd/mbw/item_cli.t'
           nix develop -c moon run --target native host/protocol_check.mbtx

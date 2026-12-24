@@ -1,0 +1,29 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mbw/mbw/src/ssh/uds"
+
+import {
+  "moonbitlang/core/async/raw_fd",
+  "moonbitlang/core/async/types",
+}
+
+// Values
+pub async fn uds_connect(String) -> @raw_fd.RawFdStream raise UdsError
+
+// Errors
+pub suberror UdsError {
+  OsError(Int32)
+  BadPath
+}
+
+// Types and methods
+pub struct UdsServer {
+  // private fields
+}
+pub fn UdsServer::close(Self) -> Unit
+pub fn UdsServer::listen(String) -> Self raise UdsError
+pub async fn UdsServer::serve(Self, Int32, async (@types.Fd) -> Unit) -> Unit
+pub fn UdsServer::try_accept(Self) -> @types.Fd? raise UdsError
+
+// Type aliases
+
+// Traits
