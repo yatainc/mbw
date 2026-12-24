@@ -986,7 +986,7 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   ignore(agent.cli(["config", "set", "password", "not-a-setting"], ok=false))
   let verify = async fn() {
     if opts.helper is Some(_) {
-      println("Approve Touch ID when asked to create the E2E test key.")
+      println("Enrollment uses the public key. Cancel the first macOS unlock prompt.")
     }
     verify_vault(agent, work, vault, enroll)
     if rbw is Some(profile) {
@@ -2032,7 +2032,7 @@ async fn verify_retained_touchid(
   if cancel is Some(marker) {
     @fs.remove(marker)
   } else {
-    println("Approve the next E2E Touch ID unlock prompt.")
+    println("Use Touch ID for this offline unlock, then the Mac login password for the final unlock.")
   }
   {
     let server = vault.server

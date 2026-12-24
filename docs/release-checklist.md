@@ -1,14 +1,32 @@
 # macOS リリース前チェックリスト
 
+## 検証記録と残件
+
+以下は Apple Silicon Mac での観測結果。下のチェック欄はリリース候補ごとに再実施するための手順で、過去の合格を次のバイナリに引き継がない。
+
+| 対象 | 結果と範囲 |
+|---|---|
+| v2 製品用 Swift ヘルパー | **実機合格**（macOS 27.2.1）。Command Line Tools で同じソースを別々にビルド。両方ともリンカ署名のみ・Team ID なし、CDHash は異なる。A で wrap、B でキャンセル時の出力なしと 2 回の完全一致を確認。操作担当者が指紋と Mac ログインパスワードの使用を確認。 |
+| v2 実機統合 | **実機合格**。隔離 Vaultwarden 1.37.5、HTTPS、一時 launchd ジョブ、製品用ヘルパー。agent 再起動後の locked、キャンセル後の拒否、サーバー停止中の閲覧・項目 OTP・SSH/Git 署名、復帰後のパスワードなしの書き込み・同期、失効後のローカル閲覧とオンライン拒否、登録解除を確認。両認証方式は操作担当者が確認。 |
+| リポジトリ整理後の再検証 | **自動検証**。HTTP + rbw、HTTPS + アカウント TOTP、HTTPS + launchd は模擬ヘルパーで合格。これを新しい実機認証の記録には数えない。 |
+| 未確認 | Mac 本体の再起動、ホスト CI の実行と配布成果物の受け入れ・更新、Gatekeeper、GitHub Verified、常用 LaunchAgent、共有組織の実権限、dogfooding。 |
+
 ## 1. Darwin ビルドとローカル E2E
 
 Apple Silicon Mac、Xcode Command Line Tools、Nixを使用する。以下はDockerで隔離Vaultwardenを起動する例。Dockerなしの実行方法は後述。
 
 ```sh
+nix develop -c moon update
+nix develop -c moon fmt --check
 nix develop -c moon check --target native --no-mbti --deny-warn
-nix develop -c moon test
+nix develop -c moon test --deny-warn
 nix develop -c moon test --target native --deny-warn
+nix develop -c bash -c 'umask 077; moon test --target native --deny-warn'
 nix develop -c moon build cmd/mbw cmd/mbw-agent --target native
+nix develop -c bash -c 'PATH="$PWD/_build/native/debug/build/cmd/mbw:$PATH" moon cram test -- cmd/mbw/item_cli.t'
+nix develop -c moon run --target native host/gen_kdf_fixture.mbtx
+nix develop -c moon run --target native host/gen_encstring_fixture.mbtx
+nix develop -c moon run --target native host/protocol_check.mbtx
 nix develop -c moon run --target native host/smoke.mbtx
 nix develop -c moon run --target native host/sign_verify.mbtx
 nix develop -c moon run --target native host/validate_plist.mbtx
@@ -39,14 +57,21 @@ Linux CI は同じ `.mbtx` を `--simulate-touchid --rbw` で実行する（`--d
 
 Touch IDを登録済みのMacのGUIセッションで実行する。Command Line Toolsだけでビルドし、明示的なコード署名はせず出力をそのまま使う。Appleの開発者証明書とプロビジョニングは不要。テスト用の鍵は本番用と別。ダミーデータは匿名パイプで往復し、ファイルやターミナルに出さない。
 
+§1 の Docker なしの Nix シェル内で実行。Docker を使う場合は `nix develop -c bash` に入り、最後のコマンドに `--docker` を追加する。両試験とも **キャンセル → 指紋 → Mac ログインパスワード** の順で操作する。macOS がどの方式を使ったかはプログラムではなく操作担当者が確認する。
+
 ```sh
-work=$(mktemp -d)
-helper="$work/mbw-se-helper"
-swiftc -warnings-as-errors -O -D MBW_SE_TEST -o "$helper" cmd/mbw-se-helper/main.swift
-nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- "$helper" &&
-  nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- \
-    --docker --tls --launchd --helper "$helper" &&
-  rm -f "$helper" && rmdir "$work"
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  mkdir "$work/a" "$work/b"
+  helper="$work/a/mbw-se-helper"
+  other="$work/b/mbw-se-helper"
+  swiftc -warnings-as-errors -O -o "$helper" cmd/mbw-se-helper/main.swift
+  swiftc -warnings-as-errors -O -module-name mbw_helper_next -o "$other" cmd/mbw-se-helper/main.swift
+  moon run --target native host/se_helper_roundtrip.mbtx -- "$helper" --unwrap-helper "$other"
+  moon run --release --target native host/vault_cli_e2e.mbtx -- --tls --launchd --helper "$helper"
+)
 ```
 
 テストには実vaultを使わない。CryptoKit鍵のdataRepresentationを含む試験登録ファイルとコピーは使用後に削除する。`reset` によるバックアップの失効はできない。
@@ -54,7 +79,7 @@ nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- "$helpe
 - [ ] 製品ヘルパーでキャンセル時に平文が出ず、指紋・Macのログインパスワードの両方で同じ平文を復号できる。macOSの確認画面以外にMacのパスワードを入力しない。
 - [ ] `--helper` 実機E2Eで登録・launchdプロセス再起動・キャンセル時の拒否・閲覧/署名/同期・登録解除を確認。旧CTK版の合格記録はCryptoKit版の合格記録として扱わない。
 - [ ] 同じCPU向けの信頼できるmacOS CI成果物をこのMacに取得し、`shasum -a 256 -c mbw-se-helper.sha256` → 展開。再ビルド・再署名をせず受取側で新規登録と復号を確認する。次版に入れ替えた復号も別途検証。隔離属性を消さずGatekeeperによる配布時の判定と、実行後のSE認証を分けて記録する。
-- [ ] Mac本体の再起動は別途確認する。再起動をまたいで残る専用のテストvault・設定ディレクトリ・テストヘルパーを使用する。`mbw touchid enable` で一度だけオンライン登録し、Mac再起動後に `mbw status` が locked を示すこと、`mbw unlock` の承認だけで `git commit -S` と `git verify-commit HEAD` が通ることを確認する。
+- [ ] Mac本体の再起動は別途確認する。再起動後も残る専用のテストvault・設定・ヘルパーを使い、`mbw touchid enable` で一度だけオンライン登録する。再起動後、テスト用agentの起動直後に `mbw status` が locked を示すこと。サーバー停止中に `mbw unlock` のOS承認だけで閲覧・項目OTP・`git commit -S` と `git verify-commit HEAD` が通り、復帰後に有効なrefresh tokenで同期・書き込みできることを確認する。
 - [ ] `mbw lock` の後で `mbw unlock` をキャンセルするとロックが維持され、SSH署名が拒否される。`mbw touchid disable` 後はMac再起動後も登録済みと表示されず、Touch IDだけでは署名できない。
 
 指紋セット変更では登録は自動失効しない。失効には `mbw touchid disable` を使う。指紋変更を試す場合は他アプリの鍵に影響しうるため、隔離環境に限る。
