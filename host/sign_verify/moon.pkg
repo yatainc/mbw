@@ -4,7 +4,6 @@ import {
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
-  "moonbitlang/core/env",
   "moonbitstack/mooncrypt/hash/sha2",
   "mbw/mbw/src/ssh/keys",
   "mbw/mbw/src/ssh/wire",

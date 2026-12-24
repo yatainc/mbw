@@ -5,14 +5,16 @@ import {
 }
 ----
 
-///| The verifier package imports mbw's local SSH code, which a standalone
-
 ///|
-/// .mbtx file cannot import directly. Use this script as its public entry point.
+/// The verifier package imports local SSH code that a standalone .mbtx cannot.
 async fn main {
   @async.with_timeout(90000, () => {
     ignore(
-      @process.run("moon", ["run", "--target", "native", "host/sign_verify"]),
+      @process.run(
+        "moon",
+        ["run", "--target", "native", "host/sign_verify"],
+        accepted_exit_code=code => code == 0,
+      ),
     )
   })
 }
