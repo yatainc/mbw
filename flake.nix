@@ -1,9 +1,7 @@
 {
-  # Resolved through the global flake registry (DeterminateSystems/nixpkgs-weekly
-  # pin on this host); the lock file freezes it for reproducibility.
+  # flake.lock pins the registry resolution and the MoonBit toolchain.
   inputs = {
     nixpkgs.url = "nixpkgs";
-    # Same overlay pin that builds mcpx on this machine.
     moonbit-overlay.url = "github:moonbit-community/moonbit-overlay/v0.10.22+124d61d05+738607b";
   };
 
@@ -21,8 +19,7 @@
       # tinycc may emit helper symbols such as __mzerodf before libtcc1.a is
       # pulled from its archive. Provide tinycc's lib path and inject a tiny
       # source file defining the missing zero constants.
-      # (Pattern lifted from the upstream yatainc/mcpx flake, which builds and
-      # tests on this very host.)
+      # Adapted from the yatainc/mcpx flake.
       moonHome = pkgs.runCommand "mbw-moonHome-with-tcc-libs" { } ''
         cp -rL ${baseMoonHome} "$out"
         chmod -R u+w "$out"
@@ -119,16 +116,3 @@
       };
     };
 }
-
-# Note: For a full nix build with registry deps, use:
-#   moonDeps = pkgs.stdenv.mkDerivation {
-#     pname = "mbw-moondeps";
-#     version = "0.1.0";
-#     src = pkgs.fetchgit {
-#       url = "https://github.com/moonbitstack/mooncrypt";
-#       rev = "..."; # pin to mooncrypt@0.5.2
-#       sha256 = "...";
-#     };
-#     ...
-#   };
-# For now, devShell with `moon install` is the supported approach.

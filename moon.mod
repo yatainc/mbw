@@ -1,8 +1,3 @@
-// Learn more about moon.mod configuration:
-// https://docs.moonbitlang.com/en/latest/toolchain/moon/module.html
-//
-// Deps will be added with M0 (moonbitstack/mooncrypt, moonbitstack/moonseed).
-
 name = "mbw/mbw"
 
 version = "0.1.0"
@@ -15,7 +10,7 @@ license = "Apache-2.0"
 
 keywords = [ ]
 
-description = "Bitwarden headless SSH agent — vault access, ssh-agent socket, Touch ID unlock (macOS)"
+description = "Bitwarden CLI and SSH agent for macOS with optional Secure Enclave unlock"
 
 import {
   "moonbitstack/mooncrypt@0.5.2",
