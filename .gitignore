@@ -1,6 +1,18 @@
+# MoonBit builds and dependencies
 _build/
-!.mooncakes/moonbitstack/
-result
-result-*
 .mooncakes/
-.mooncakes
+
+# Nix outputs and local environment
+/result
+/result-*
+/.direnv/
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Local Vaultwarden state (includes the server signing key)
+/data/
+
+# Swift helper built from the repository root
+/mbw-se-helper
