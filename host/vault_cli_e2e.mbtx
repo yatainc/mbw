@@ -1917,6 +1917,13 @@ async fn verify_git_signature(
 }
 
 ///|
+// The Swift helper's wrapped_kek is also Base64 JSON starting with eyJ.
+// A compact JWT has a dot after its header; plain Base64 never does.
+fn contains_jwt(text : String) -> Bool {
+  text.split("\"").any(part => part.has_prefix("eyJ") && part.contains("."))
+}
+
+///|
 async fn verify_envelope(
   agent : Agent,
   vault : FixtureVault,
@@ -1954,12 +1961,14 @@ async fn verify_envelope(
       "refresh_token",
       "access_token",
       "TwoFactorToken",
-      "\"eyJ",
     ] {
     if saved.contains(forbidden) {
       fail("enrollment contains unprotected fixture data")
     }
   }
+  assert_true(contains_jwt(vault.token))
+  assert_false(contains_jwt(@base64.encode(b"{\"version\":2}")))
+  assert_false(contains_jwt(saved))
   if fake {
     // Only the simulated helper is opened for inspection, never prompt real hardware here.
     let scope = @hex.encode(@sha2.hash(@utf8.encode(path)))
