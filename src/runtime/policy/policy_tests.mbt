@@ -1,5 +1,9 @@
 ///|
-/// Policy + audit tests (pure logic).
+fn reset_request_counter() -> Unit {
+  request_counter.val = 0
+}
+
+///|
 test "policy: exact match auto-approves" {
   reset_request_counter()
   let p = Policy::new()

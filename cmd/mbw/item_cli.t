@@ -18,6 +18,12 @@ Never contact a user's running agent.
   error: usage: mbw stop-agent
   error: usage: mbw preflight
   [1]
+  $ mbw.exe unlock --passwordfile /dev/null
+  error: usage: mbw unlock
+  [1]
+  $ mbw.exe config set password not-a-setting
+  error: could not update or read settings (check the value, config file, and stop-agent)
+  [1]
   $ mbw.exe item get fixture --fields password
   error: invalid item read arguments; password/note require --reveal; see mbw help
   [1]

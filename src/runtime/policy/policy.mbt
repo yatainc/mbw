@@ -1,9 +1,3 @@
-///| Approval policy + audit log (P1.12). Pure logic — the agent-ux.md
-
-///| design: policy is (key fingerprint × operation), no peer process
-
-///| identification (macOS has no SO_PEERCRED). Unknown peers are logged.
-
 ///|
 /// What the agent is being asked to do with a key.
 pub(all) enum Operation {
@@ -11,10 +5,10 @@ pub(all) enum Operation {
   ListIdentities
   /// signing a challenge (auth or data)
   Sign
-  /// High-1 fix: reading a secret field (password/username/note/get)
+  /// Read a vault item or field.
   ReadSecret
   WriteItem
-  /// High-1 fix: generating a TOTP code
+  /// Generate an item TOTP code.
   Totp
 }
 
@@ -35,8 +29,7 @@ fn op_str(op : Operation) -> String {
 pub enum PolicyDecision {
   /// The operation is auto-approved by the policy.
   AutoApprove
-  /// The operation requires explicit user approval (queued for the
-  ///| `approve` command).
+  /// No matching rule. The daemon denies the request; there is no approval UI.
   RequireApproval(String)
 }
 
@@ -81,7 +74,6 @@ pub fn Policy::check(
   key_fingerprint : String,
   operation : Operation,
 ) -> PolicyDecision {
-  // H-1 fix: use shared op_str (was duplicated match)
   let op_string = op_str(operation)
   for entry in self.entries {
     if (
@@ -101,12 +93,6 @@ let request_counter : @ref.Ref[Int32] = { val: 0, }
 fn next_request_id() -> String {
   request_counter.val = request_counter.val + 1
   "\{request_counter.val}"
-}
-
-///|
-/// Test helper: reset the request counter.
-pub fn reset_request_counter() -> Unit {
-  request_counter.val = 0
 }
 
 // ---------------------------------------------------------------------------
@@ -131,10 +117,8 @@ pub(all) struct AuditEvent {
   result : String
 }
 
-///| Audit log (in-memory, capped at 10,000 events).
-
 ///|
-/// Disk persistence is a P2E item — see AGENTS.md Round 5/6/8.
+/// In-memory audit log. Only the latest 10,000 events are retained.
 pub(all) struct AuditLog {
   events : Array[AuditEvent]
   mut seq : Int32
@@ -164,7 +148,6 @@ pub fn AuditLog::record(
     result,
   }
   self.events.push(ev)
-  // P1-1: cap events to prevent unbounded memory growth
   if self.events.length() > 10_000 {
     ignore(self.events.remove(0))
   }

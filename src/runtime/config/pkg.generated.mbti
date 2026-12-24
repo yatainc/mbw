@@ -22,8 +22,6 @@ pub async fn load(String) -> Result[Config, String]
 
 pub fn parse_config(@json.Json) -> Config raise ConfigError
 
-pub async fn read_password(String?, String?) -> String raise ConfigError
-
 pub fn valid_base_url(String) -> Bool
 
 pub fn valid_socket_path(String) -> Bool
@@ -31,7 +29,6 @@ pub fn valid_socket_path(String) -> Bool
 // Errors
 pub suberror ConfigError {
   BadConfig(String)
-  PasswordSource(String)
 }
 
 // Types and methods

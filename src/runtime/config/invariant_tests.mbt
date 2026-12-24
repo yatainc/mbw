@@ -1,56 +1,42 @@
-///| M8: Security invariant tests (AGENTS.md §5).
-
-///| These verify that secrets don't leak through observable surfaces.
-
-///| §5.1: secrets must not appear in error messages.
-
 ///|
-/// The ConfigError and UdsError types carry no key material.
-test "invariant §5.1: error types carry no secrets" {
-  // ConfigError only carries field names and messages about structure
-  let e : ConfigError = BadConfig("missing field: base_url")
-  let msg : String = match e {
-    BadConfig(m) => m
-    _ => "other"
-  }
-  assert_eq(msg.contains("password"), false)
-  assert_eq(msg.contains("master_key"), false)
-  // The message is about structure, not values
-  assert_eq(msg, "missing field: base_url")
-}
-
-///| §5.2: read_password returns the password but has no output side effects.
-
-///| (This is enforced by type design — the function returns String, nothing
-
-///|
-/// is printed. The test verifies the error path doesn't leak.)
-async test "invariant §5.1: password source error doesn't leak the password" {
-  let outcome : String = try {
-    let _ = read_password(Some("MBW_INVARIANT_TEST_MISSING"), None)
-    "ok"
+/// Exercise the real parser, not a manually constructed error (AGENTS.md §5).
+test "config errors do not echo URL credentials" {
+  let rejected = try {
+    ignore(
+      parse_config({
+        "base_url": "https://user:fixture-secret@vault.example.com",
+        "email": "fixture@example.com",
+      }),
+    )
+    false
   } catch {
-    PasswordSource(m) => m
-    _ => "other"
+    BadConfig(message) => !message.contains("fixture-secret")
   }
-  // The message only names the env var, not any value
-  assert_eq(outcome, "env var not set: MBW_INVARIANT_TEST_MISSING")
+  assert_true(rejected)
 }
 
-///| §5.4: socket permissions — verified by host/vault_cli_e2e.mbtx
-
-///| (the C stub now fchmods to 0600). Here we verify the config defaults
+///|
+test "config errors do not echo the value of an invalid numeric setting" {
+  let rejected = try {
+    ignore(
+      parse_config({
+        "base_url": "https://vault.example.com",
+        "email": "fixture@example.com",
+        "lock_timeout": "fixture-secret",
+      }),
+    )
+    false
+  } catch {
+    BadConfig(message) => message == "expected integer: lock_timeout"
+  }
+  assert_true(rejected)
+}
 
 ///|
-/// are sane.
-test "invariant §5.4: config defaults are secure" {
-  let c = parse_config(
-    @json.parse(
-      "{\"base_url\":\"https://vault.example.com\",\"email\":\"a@b.c\",\"socket_path\":\"/tmp/a\"}",
-    ) catch {
-      _ => abort("bad json")
-    },
-  )
-  // Default lock_timeout is 3600 (1 hour) — not 0 (never lock)
-  assert_eq(c.lock_timeout, 3600)
+test "config locks after an hour by default" {
+  let config = parse_config({
+    "base_url": "https://vault.example.com",
+    "email": "fixture@example.com",
+  })
+  assert_eq(config.lock_timeout, 3600)
 }

@@ -23,8 +23,6 @@ pub(all) struct Config {
 pub suberror ConfigError {
   /// JSON parse error or missing required field.
   BadConfig(String)
-  /// The password source was invalid (env var not set, file not readable).
-  PasswordSource(String)
 }
 
 ///|
@@ -43,7 +41,6 @@ pub async fn load(path : String) -> Result[Config, String] {
   }
   Ok(parse_config(json)) catch {
     BadConfig(message) => Err(message)
-    _ => Err("config parse failed")
   }
 }
 
@@ -138,49 +135,6 @@ pub fn valid_base_url(url : String) -> Bool {
 /// Serialize a config to JSON.
 pub fn config_to_json(c : Config) -> @json.Json {
   ToJson::to_json(c)
-}
-
-///| Load the master password from one of three sources:
-
-///| - env: the named environment variable
-
-///| - file: read the first line of the file
-
-///|
-/// - stdin: read a line from standard input
-pub async fn read_password(
-  env_var : String?,
-  file_path : String?,
-) -> String raise ConfigError {
-  match env_var {
-    Some(v) =>
-      match @env.get_env_var(v) {
-        Some(pw) => pw
-        None => raise PasswordSource("env var not set: \{v}")
-      }
-    None =>
-      match file_path {
-        Some(path) => {
-          // file: read first line (bw's --passwordfile semantics)
-          let content = @fs.read_text(path) catch {
-            _ => raise PasswordSource("cannot read password file: \{path}")
-          }
-          let b = @utf8.encode(content)
-          let mut end = 0
-          while end < b.length() && b[end] != b'\n' && b[end] != b'\r' {
-            end = end + 1
-          }
-          @utf8.decode(b[0:end]) catch {
-            _ => ""
-          }
-        }
-        None =>
-          // stdin: read a line via process (echo -n "" trick won't work; just fail)
-          raise PasswordSource(
-            "stdin password input not supported in this build — use MBW_PASSWORD or --passwordfile",
-          )
-      }
-  }
 }
 
 ///|

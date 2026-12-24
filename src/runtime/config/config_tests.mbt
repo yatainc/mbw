@@ -1,5 +1,4 @@
 ///|
-/// Config + password source tests.
 fn parse_ok(s : String) -> @json.Json {
   @json.parse(s) catch {
     _ => abort("bad fixture json")
@@ -82,7 +81,6 @@ test "config: missing field is an error" {
     "ok"
   } catch {
     BadConfig(m) => "bad:\{m}"
-    _ => "other"
   }
   assert_eq(outcome, "bad:missing field: base_url")
 }
@@ -113,13 +111,15 @@ test "config: roundtrip" {
 }
 
 ///|
-async test "password: missing env var is an error" {
-  let outcome : String = try {
-    let _ = read_password(Some("MBW_TEST_NONEXISTENT_12345"), None)
-    "ok"
-  } catch {
-    PasswordSource(m) => "missing:\{m}"
-    _ => "other"
-  }
-  assert_eq(outcome, "missing:env var not set: MBW_TEST_NONEXISTENT_12345")
+test "config: credentials are not part of the typed configuration" {
+  let config = parse_config({
+    "base_url": "https://vault.example.com",
+    "email": "fixture@example.com",
+    "password": "fixture-secret",
+    "password_file": "fixture-path",
+  })
+  let serialized = config_to_json(config).stringify()
+  assert_false(serialized.contains("password"))
+  assert_false(serialized.contains("fixture-secret"))
+  assert_false(serialized.contains("fixture-path"))
 }
