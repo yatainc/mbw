@@ -58,6 +58,18 @@ test "argon2_params: MiB to KiB conversion" {
 }
 
 ///|
+const FIXTURE_MASTER : String = "d24a56b80f136deb9c2b6bca828e14020938f29effdac77aecbb4ff67628d487"
+
+///|
+const FIXTURE_AUTH : String = "15639699c13a848c108e831afc2e74d9727ba7b1855c5e2ae39c69d04153b256"
+
+///|
+const FIXTURE_ENC : String = "97b63d2ed04e60433d29ccc3aa02d4f4ae9f3aab3986fe3b74ef542f5c8e0294"
+
+///|
+const FIXTURE_MAC : String = "c6c63a56c2becd9e7bc0da7c74e3d6bf45dd48016429ec387519c1f5452121e4"
+
+///|
 test "derive_keys composition (pbkdf2): matches openssl oracle" {
   // Fixture: email "User@Example.com " (exercises trim + lowercase),
   // password "correct horse battery staple", 10000 iterations.
@@ -67,22 +79,10 @@ test "derive_keys composition (pbkdf2): matches openssl oracle" {
     "correct horse battery staple",
     @kdf.Pbkdf2Sha256(10000),
   )
-  assert_eq(
-    @hex.encode(keys.master_key),
-    "d24a56b80f136deb9c2b6bca828e14020938f29effdac77aecbb4ff67628d487",
-  )
-  assert_eq(
-    @hex.encode(keys.auth_hash),
-    "15639699c13a848c108e831afc2e74d9727ba7b1855c5e2ae39c69d04153b256",
-  )
-  assert_eq(
-    @hex.encode(keys.enc_key),
-    "97b63d2ed04e60433d29ccc3aa02d4f4ae9f3aab3986fe3b74ef542f5c8e0294",
-  )
-  assert_eq(
-    @hex.encode(keys.mac_key),
-    "c6c63a56c2becd9e7bc0da7c74e3d6bf45dd48016429ec387519c1f5452121e4",
-  )
+  assert_eq(@hex.encode(keys.master_key), FIXTURE_MASTER)
+  assert_eq(@hex.encode(keys.auth_hash), FIXTURE_AUTH)
+  assert_eq(@hex.encode(keys.enc_key), FIXTURE_ENC)
+  assert_eq(@hex.encode(keys.mac_key), FIXTURE_MAC)
 }
 
 ///|

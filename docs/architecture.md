@@ -45,7 +45,7 @@ Run `nix develop -c moon run --target native host/NAME.mbtx` from the root. For 
 
 | Entry point | What it checks |
 |---|---|
-| `gen_kdf_fixture`, `gen_encstring_fixture` | OpenSSL comparison against fixed vectors. |
+| `gen_kdf_fixture`, `gen_encstring_fixture` | Compare OpenSSL output with the named `FIXTURE_*` constants used by the MoonBit unit tests. Missing or changed declarations fail the check. |
 | `smoke`, `cmd/mbw/item_cli.t` | Real CLI and agent output, socket selection, restart and input validation. The latter uses `moon cram test`. |
 | `protocol_check` | Static source checks for framing and search paths, not a substitute for socket tests. |
 | `sign_verify` | Apple OpenSSH on macOS or system OpenSSH on Linux verifies both signing algorithms and rejects altered messages. |

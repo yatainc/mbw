@@ -4,6 +4,7 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/async",
   "moonbitlang/core/async/process",
+  "moonbitlang/core/async/fs",
   "moonbitlang/core/env",
 }
 ----
@@ -13,15 +14,8 @@ import {
 ///| HKDF EXPAND_ONLY — and verifies the values still match.
 ///| Usage: nix develop -c moon run --target native host/gen_kdf_fixture.mbtx
 
-const EMAIL : String = "User@Example.com " // exercises trim + lowercase
 const PASSWORD : String = "correct horse battery staple"
 const ITERATIONS : Int = 10000
-
-// Frozen values from src/crypto/kdf/kdf_test.mbt.
-const EXPECTED_MASTER : String = "d24a56b80f136deb9c2b6bca828e14020938f29effdac77aecbb4ff67628d487"
-const EXPECTED_AUTH : String = "15639699c13a848c108e831afc2e74d9727ba7b1855c5e2ae39c69d04153b256"
-const EXPECTED_ENC : String = "97b63d2ed04e60433d29ccc3aa02d4f4ae9f3aab3986fe3b74ef542f5c8e0294"
-const EXPECTED_MAC : String = "c6c63a56c2becd9e7bc0da7c74e3d6bf45dd48016429ec387519c1f5452121e4"
 
 ///| openssl kdf prints "AB:CD:...\n" — strip separators, lowercase.
 fn clean_hex(raw : String) -> String {
@@ -92,24 +86,13 @@ async fn main {
     "-keylen", "32",
     "HKDF",
   ])
-  let checks : Array[(String, String, String)] = [
-    ("master_key", master, EXPECTED_MASTER),
-    ("auth_hash", auth, EXPECTED_AUTH),
-    ("enc_key", enc, EXPECTED_ENC),
-    ("mac_key", mac, EXPECTED_MAC),
-  ]
-  let mut bad = 0
-  for (name, got, want) in checks {
-    if got != want {
-      println("FAIL \{name}:\n  openssl: \{got}\n  frozen:  \{want}")
-      bad = bad + 1
-    } else {
-      println("\{name}: \{got}")
+  let path = "src/crypto/kdf/kdf_test.mbt"
+  let source = @fs.read_text(path)
+  for (name, value) in [("MASTER", master), ("AUTH", auth), ("ENC", enc), ("MAC", mac)] {
+    let declaration = "const FIXTURE_\{name} : String = \"\{value}\""
+    guard source.split("\n").any(line => line.trim() == declaration[:]) else {
+      fail("\{path}: missing or mismatched OpenSSL vector FIXTURE_\{name}")
     }
-  }
-  if bad > 0 {
-    println("\{bad} mismatch(es) — fixtures in src/crypto/kdf/kdf_test.mbt drifted")
-    @env.exit(1)
   }
   println("kdf fixtures: OK — openssl oracle matches the frozen constants")
 }

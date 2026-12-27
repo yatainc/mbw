@@ -6,6 +6,7 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/async",
   "moonbitlang/core/async/process",
+  "moonbitlang/core/async/fs",
   "moonbitlang/core/env",
 }
 ----
@@ -20,11 +21,6 @@ const ENC_KEY : String = "5fb2ab76ed9bda034b192c48c7069359252fccda168d925acc0ae7
 const MAC_KEY : String = "348a629f5ceed032c3e8706ec47d9bfafb00fb4250b018dd965435ca50cb836e"
 const IV : String = "000102030405060708090a0b0c0d0e0f"
 const PLAINTEXT : String = "mbw encstring fixture plaintext"
-
-// Frozen values from src/crypto/encstring/encstring_tests.mbt.
-const EXPECTED_CT : String = "569c028d36de62079b03ebe9636cfe5ec5076c13f61dcc1e4966c7a27ac60dac"
-const EXPECTED_MAC : String = "8531d8d04809b5876cb7c8c811dd8bf8260e9fd95b00522297f1b3ed97b9d4c0"
-const EXPECTED_EMPTY_CT : String = "55e3642f15f69f178cf1bd8ea2e879d1"
 
 ///| Run openssl with `input` on stdin, return binary stdout.
 async fn openssl_run(args : Array[String], input : Bytes) -> Bytes {
@@ -46,7 +42,7 @@ async fn openssl_run(args : Array[String], input : Bytes) -> Bytes {
     )
     let r = task.wait()
     if r.exit_code != 0 {
-      println("openssl \{args} failed: \{r.stderr_text()}")
+      println("openssl \{args[0]} failed (exit \{r.exit_code})")
       @env.exit(1)
     }
     out.val = r.stdout_binary()
@@ -103,21 +99,13 @@ async fn main {
   println(
     "encstring:   2.\{@base64.encode(iv)}|\{@base64.encode(ct)}|\{@base64.encode(unhex(mac))}",
   )
-  let checks : Array[(String, String, String)] = [
-    ("ct", ct_hex, EXPECTED_CT),
-    ("mac", mac_hex, EXPECTED_MAC),
-    ("empty-pt ct", empty_hex, EXPECTED_EMPTY_CT),
-  ]
-  let mut bad = 0
-  for (name, got, want) in checks {
-    if got != want {
-      println("FAIL \{name}:\n  openssl: \{got}\n  frozen:  \{want}")
-      bad = bad + 1
+  let path = "src/crypto/encstring/encstring_tests.mbt"
+  let source = @fs.read_text(path)
+  for (name, value) in [("CT", ct_hex), ("MAC", mac_hex), ("EMPTY_CT", empty_hex)] {
+    let declaration = "const FIXTURE_\{name} : String = \"\{value}\""
+    guard source.split("\n").any(line => line.trim() == declaration[:]) else {
+      fail("\{path}: missing or mismatched OpenSSL vector FIXTURE_\{name}")
     }
-  }
-  if bad > 0 {
-    println("\{bad} mismatch(es) — fixtures in src/crypto/encstring/encstring_tests.mbt drifted")
-    @env.exit(1)
   }
   println("encstring fixtures: OK — openssl oracle matches the frozen constants")
 }

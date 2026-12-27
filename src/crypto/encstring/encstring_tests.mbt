@@ -1,6 +1,6 @@
 ///| Black-box tests for `@encstring`.
 
-///| Oracles: openssl CLI (AES-256-CBC ciphertexts), Python hmac (MACs),
+///| Oracles: openssl CLI (AES-256-CBC ciphertexts and HMACs),
 
 ///| openssl pkeyutl OAEP-SHA1 (RSA), rbw's pkcs7 unpad table.
 
@@ -19,7 +19,7 @@ const FIXTURE_IV : String = "000102030405060708090a0b0c0d0e0f"
 const FIXTURE_CT : String = "569c028d36de62079b03ebe9636cfe5ec5076c13f61dcc1e4966c7a27ac60dac"
 
 ///|
-/// Python: hmac.new(mac_key, iv + ct, sha256)
+/// openssl dgst -sha256 -mac hmac over iv + ct
 const FIXTURE_MAC : String = "8531d8d04809b5876cb7c8c811dd8bf8260e9fd95b00522297f1b3ed97b9d4c0"
 
 ///|
@@ -43,7 +43,7 @@ fn fixture_string() -> String {
 }
 
 ///|
-test "decrypt: openssl CLI + Python hmac fixture" {
+test "decrypt: OpenSSL AES-CBC and HMAC fixture" {
   let plain = EncString::parse(fixture_string()).decrypt_symmetric(
     @hex.decode(FIXTURE_ENC_KEY),
     @hex.decode(FIXTURE_MAC_KEY),
