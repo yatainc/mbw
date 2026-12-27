@@ -11,7 +11,7 @@ From the repository root:
 ```sh
 nix develop -c moon update
 nix develop -c moon build --release --target native cmd/mbw cmd/mbw-agent
-swiftc -warnings-as-errors -O -o mbw-se-helper cmd/mbw-se-helper/main.swift
+env -u DEVELOPER_DIR -u SDKROOT /usr/bin/swiftc -warnings-as-errors -O -o mbw-se-helper cmd/mbw-se-helper/main.swift
 ```
 
 The Swift helper is optional for password-only use. Do not manually re-sign it. The linker supplies the native signature. Building locally is not a test of Gatekeeper behavior for downloaded binaries.
@@ -55,6 +55,16 @@ The CLI starts `/usr/local/bin/mbw-agent` on demand for login or unlock. The age
 | `socket_path` | `~/.config/mbw/agent.sock` | Absolute SSH socket path. An explicit agent `--ssh-socket` takes precedence. |
 
 The settings file is `~/.config/mbw/config.json`. The CLI creates the directory when saving. If you created it manually, it must be owned by you, mode `0700`, with no unsafe ACL. The default control socket is `~/.config/mbw/control.sock`. Changing `socket_path` does **not** move that socket or the enrollment file. Set `SSH_AUTH_SOCK` to your selected SSH socket in each client environment.
+
+For a custom SSH socket, stop the agent first and create a dedicated directory you own. The agent does not create it and rejects shared directories, unsafe ACLs and symlinks. For example:
+
+```sh
+mkdir -m 700 "$HOME/.config/mbw-ssh"
+mbw config set socket_path "$HOME/.config/mbw-ssh/agent.sock"
+export SSH_AUTH_SOCK="$HOME/.config/mbw-ssh/agent.sock"
+```
+
+Restart the LaunchAgent or use `mbw unlock` for on-demand startup.
 
 For a private CA, set `MBW_CA_FILE` to a trusted PEM file in the **agent's** environment before startup. Hostname verification remains enabled. Do not put credentials in the URL, settings or plist.
 

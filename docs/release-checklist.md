@@ -20,7 +20,7 @@ nix develop -c moon update
 nix develop -c moon fmt --check
 nix develop -c moon check --target native --no-mbti --deny-warn
 nix develop -c moon test --deny-warn
-nix develop -c moon test --target native --deny-warn
+nix develop -c bash -c 'umask 022; moon test --target native --deny-warn'
 nix develop -c bash -c 'umask 077; moon test --target native --deny-warn'
 nix develop -c moon build cmd/mbw cmd/mbw-agent --target native
 nix develop -c bash -c 'PATH="$PWD/_build/native/debug/build/cmd/mbw:$PATH" moon cram test -- cmd/mbw/item_cli.t'
@@ -67,8 +67,9 @@ Touch IDを登録済みのMacのGUIセッションで実行する。Command Line
   mkdir "$work/a" "$work/b"
   helper="$work/a/mbw-se-helper"
   other="$work/b/mbw-se-helper"
-  swiftc -warnings-as-errors -O -o "$helper" cmd/mbw-se-helper/main.swift
-  swiftc -warnings-as-errors -O -module-name mbw_helper_next -o "$other" cmd/mbw-se-helper/main.swift
+  # Swift のビルドだけ Nix の SDK 指定を外し、Mac の Command Line Tools を使う。
+  env -u DEVELOPER_DIR -u SDKROOT /usr/bin/swiftc -warnings-as-errors -O -o "$helper" cmd/mbw-se-helper/main.swift
+  env -u DEVELOPER_DIR -u SDKROOT /usr/bin/swiftc -warnings-as-errors -O -module-name mbw_helper_next -o "$other" cmd/mbw-se-helper/main.swift
   moon run --target native host/se_helper_roundtrip.mbtx -- "$helper" --unwrap-helper "$other"
   moon run --release --target native host/vault_cli_e2e.mbtx -- --tls --launchd --helper "$helper"
 )

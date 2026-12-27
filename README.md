@@ -6,7 +6,7 @@ A Bitwarden CLI and SSH agent for Apple Silicon Macs, written in MoonBit. Read a
 
 [Install or upgrade](docs/installation.md) · [Security model](SECURITY.md) · [Architecture](docs/architecture.md) · [Release checks](docs/release-checklist.md)
 
-> **Upgrading from the old CryptoTokenKit helper?** Before replacing any binaries, run `mbw touchid disable` with the old CLI, agent and helper, then `mbw stop-agent`. The new helper cannot remove the old identity. See [migration](docs/installation.md#upgrade-or-remove).
+> **Upgrading from the old CryptoTokenKit helper?** Before replacing any binaries, run `mbw touchid disable` with the old CLI, agent and helper. The new helper cannot remove the old identity. Then stop the on-demand agent with `mbw stop-agent` or unload the LaunchAgent with `launchctl bootout` as shown in [migration](docs/installation.md#upgrade-or-remove). Otherwise `KeepAlive` will restart it.
 
 ## First use
 
@@ -113,7 +113,8 @@ From the repository root with Nix installed:
 ```sh
 nix develop -c moon update
 nix develop -c moon test --deny-warn
-nix develop -c moon test --target native --deny-warn
+nix develop -c bash -c 'umask 022; moon test --target native --deny-warn'
+nix develop -c bash -c 'umask 077; moon test --target native --deny-warn'
 ```
 
 [AGENTS.md](AGENTS.md) is the specification of record. See the [architecture and test map](docs/architecture.md) for package boundaries and verification entry points. Licensed under [Apache-2.0](LICENSE).

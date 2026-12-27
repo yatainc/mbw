@@ -7,7 +7,7 @@ This stateless helper wraps the 64-byte random enrollment key protecting the loc
 ## Build
 
 ```sh
-swiftc -warnings-as-errors -O -o mbw-se-helper cmd/mbw-se-helper/main.swift
+env -u DEVELOPER_DIR -u SDKROOT /usr/bin/swiftc -warnings-as-errors -O -o mbw-se-helper cmd/mbw-se-helper/main.swift
 ```
 
 Use the Command Line Tools and leave the linker's automatic signature intact. Install the trusted binary at `/usr/local/bin/mbw-se-helper` or `/opt/homebrew/bin/mbw-se-helper`; `MBW_SE_HELPER` takes an absolute path for development.
