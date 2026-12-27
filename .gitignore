@@ -13,6 +13,11 @@ _build/
 
 # Local Vaultwarden state (includes the server signing key)
 /data/
+**/data/rsa_key.pem
+**/data/db.sqlite3
+**/data/db.sqlite3-*
+**/data/config.json
 
-# Swift helper built from the repository root
+# Local Swift helper builds (not the source directory)
 /mbw-se-helper
+/cmd/mbw-se-helper/mbw-se-helper

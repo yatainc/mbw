@@ -39,7 +39,7 @@ moon update                      # 初回・依存更新時
 moon fmt --check                 # 整形は moon fmt
 moon check --target native --no-mbti --deny-warn
 moon test --deny-warn
-moon test --target native --deny-warn
+(umask 022; moon test --target native --deny-warn)
 (umask 077; moon test --target native --deny-warn)
 moon build cmd/mbw cmd/mbw-agent --target native
 PATH="$PWD/_build/native/debug/build/cmd/mbw:$PATH" moon cram test -- cmd/mbw/item_cli.t

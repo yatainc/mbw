@@ -15,6 +15,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Reject tracked Vaultwarden state (including force-added files)
+        run: |
+          git ls-files -- 'data/' ':(glob)**/data/rsa_key.pem' ':(glob)**/data/db.sqlite3*' ':(glob)**/data/config.json' > "$RUNNER_TEMP/mbw-state-paths"
+          if test -s "$RUNNER_TEMP/mbw-state-paths"; then
+            echo '::error::Remove local Vaultwarden data from the repository before publishing.'
+            exit 1
+          fi
       - uses: cachix/install-nix-action@v27
 
       - name: Build and test
@@ -23,16 +30,20 @@ jobs:
           nix develop -c moon fmt --check
           nix develop -c moon check --target native --no-mbti --deny-warn
           nix develop -c moon build cmd/mbw cmd/mbw-agent --target native
+          # A restrictive umask alone can hide overly permissive creation modes.
+          nix develop -c bash -c 'umask 022; moon test --target native --deny-warn'
           nix develop -c bash -c 'umask 077; moon test --target native --deny-warn'
 
       - name: Check library interfaces (including native-only UDS)
         run: |
           nix develop -c moon info --target native
-          for manifest in src/*/*/moon.pkg; do
+          git ls-files -z -- ':(glob)src/**/moon.pkg' > "$RUNNER_TEMP/mbw-manifests"
+          test -s "$RUNNER_TEMP/mbw-manifests"
+          while IFS= read -r -d '' manifest; do
             dir=${manifest%/*}
             git ls-files --error-unmatch "$dir/pkg.generated.mbti"
             cmp "$dir/pkg.generated.mbti" "_build/native/debug/check/$dir/${dir##*/}.mbti"
-          done
+          done < "$RUNNER_TEMP/mbw-manifests"
           git diff --exit-code -- src
 
       - name: OpenSSL, protocol and OpenSSH checks
