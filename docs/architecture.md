@@ -39,6 +39,12 @@ The runtime joins the Bitwarden and SSH layers. Neither imports the other. Nativ
 5. `touchid.mbt` binds the v2 enrollment to the account, server, device identifier and control path. `storage_native.c` checks owner, type, permissions and link count, stages updates and syncs publication. `storage_stub.mbt` does not provide persistent enrollment on unsupported backends.
 6. `item_read.mbt` returns metadata by default. Writes reselect the target against a fresh server response and check the confirmed identity and revision before submission. See [write behavior and limits](vault-writes.md).
 
+## Nix distribution
+
+`flake.nix` pins the eight Mooncakes archives by version and SHA-256 and builds a temporary `moon.work` from them. A build-time `moon work sync` must leave the project and vendored manifests unchanged. This rejects version mismatches that workspace resolution would otherwise only warn about. `moon build --frozen` needs neither the user's registry nor `.mooncakes/`. The development shell remains separate. Update the archive pins when changing dependencies.
+
+On Darwin the build order is Swift helper → agent → CLI. The package patches the **default** companion paths to immutable Nix store paths, not a `PATH` lookup. Explicit developer overrides still take precedence. Symlinks retain the referenced store outputs for garbage collection. The Swift output skips fixups to preserve the linker's signature. Only the MoonBit executables omit the build-dependent Mach-O UUID. Linux builds no helper and adds the OpenSSL library directory to the agent's runtime search path.
+
 ## Verification map
 
 Run `nix develop -c moon run --target native host/NAME.mbtx` from the root. For Vaultwarden, use the exact [release commands](release-checklist.md) and an isolated test account.
@@ -46,7 +52,7 @@ Run `nix develop -c moon run --target native host/NAME.mbtx` from the root. For 
 | Entry point | What it checks |
 |---|---|
 | `gen_kdf_fixture`, `gen_encstring_fixture` | Compare OpenSSL output with the named `FIXTURE_*` constants used by the MoonBit unit tests. Missing or changed declarations fail the check. |
-| `smoke`, `cmd/mbw/item_cli.t` | Real CLI and agent output, socket selection, restart and input validation. The latter uses `moon cram test`. |
+| `smoke`, `cmd/mbw/item_cli.t` | Real CLI and agent output, socket selection, restart and input validation. `smoke --bin-dir result/bin` also checks packaged auto-start with an isolated HOME and no path overrides. The latter uses `moon cram test`. |
 | `protocol_check` | Static source checks for framing and search paths, not a substitute for socket tests. |
 | `sign_verify` | Apple OpenSSH on macOS or system OpenSSH on Linux verifies both signing algorithms and rejects altered messages. |
 | `vault_cli_e2e` | Real server, CLI, agent, SSH and Git. Optional rbw comparison, account TOTP, TLS, launchd and simulated or real local unlock. |

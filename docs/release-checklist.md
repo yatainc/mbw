@@ -9,7 +9,8 @@
 | v2 製品用 Swift ヘルパー | **実機合格**（macOS 27.2.1）。Command Line Tools で同じソースを別々にビルド。両方ともリンカ署名のみ・Team ID なし、CDHash は異なる。A で wrap、B でキャンセル時の出力なしと 2 回の完全一致を確認。操作担当者が指紋と Mac ログインパスワードの使用を確認。 |
 | v2 実機統合 | **実機合格**。隔離 Vaultwarden 1.37.5、HTTPS、一時 launchd ジョブ、製品用ヘルパー。agent 再起動後の locked、キャンセル後の拒否、サーバー停止中の閲覧・項目 OTP・SSH/Git 署名、復帰後のパスワードなしの書き込み・同期、失効後のローカル閲覧とオンライン拒否、登録解除を確認。両認証方式は操作担当者が確認。 |
 | リポジトリ整理後の再検証 | **自動検証**。HTTP + rbw、HTTPS + アカウント TOTP、HTTPS + launchd は模擬ヘルパーで合格。これを新しい実機認証の記録には数えない。 |
-| 未確認 | Mac 本体の再起動、ホスト CI の実行と配布成果物の受け入れ・更新、Gatekeeper、GitHub Verified、常用 LaunchAgent、共有組織の実権限、dogfooding。 |
+| Nix 配布版（Apple Silicon、macOS 27.3.1） | CLI・agent・ヘルパーを個別に `--rebuild` して出力一致。隔離 HOME で出力リンクの更新・新 agent の自動起動を確認。`--bin-dir` で HTTP + rbw、HTTPS + TOTP、HTTPS + launchd に合格。OS 認証は模擬。Nix 版ヘルパーはリンカ署名と非対話試験のみ。Linux は flake 評価のみ。 |
+| 未確認 | Linux パッケージの実ビルドと実行、Nix 版ヘルパーの実機認証、Mac 本体の再起動、ホスト CI の実行と配布成果物の受け入れ・更新、Gatekeeper、GitHub Verified、常用 LaunchAgent、共有組織の実権限、dogfooding。 |
 
 ## 1. Darwin ビルドとローカル E2E
 
@@ -52,6 +53,21 @@ moon run --release --target native host/vault_cli_e2e.mbtx -- --tls --launchd --
 - [ ] 模擬ヘルパーで、キャンセル後もlocked、ロック後のオフライン閲覧・署名、サーバーセッションを復元しての `sync`・書き込み、再ログイン要求後もローカル閲覧可能、登録削除と再起動後の再解錠拒否を確認する。これはTouch IDハードウェアの検証ではない。
 
 Linux CI は同じ `.mbtx` を `--simulate-touchid --rbw` で実行する（`--docker` なしで Nix の Vaultwarden を起動）。`--rbw` は隔離した rbw プロファイルで同じテスト鍵の復号バイトを比較し、秘密鍵を出力しない。`--rbw` と `--tls` は別々に実行する。
+
+### Nix 配布バイナリ
+
+リポジトリ直下で `nix build`。上の Docker なしの開発シェルで次を実行する。`--bin-dir` は CLI と agent の再ビルドを省略し、指定ディレクトリにない場合は失敗する。テスト用プログラムは別途ビルドする。
+
+```sh
+moon run --target native host/smoke.mbtx -- --bin-dir result/bin
+moon run --target native host/se_helper_roundtrip.mbtx -- "$PWD/result/bin/mbw-se-helper" --noninteractive
+moon run --release --target native host/vault_cli_e2e.mbtx -- --bin-dir result/bin --rbw --simulate-touchid
+moon run --release --target native host/vault_cli_e2e.mbtx -- --bin-dir result/bin --tls --totp --simulate-touchid
+moon run --release --target native host/vault_cli_e2e.mbtx -- --bin-dir result/bin --tls --launchd --simulate-touchid
+```
+
+- [ ] 専用の HOME と出力リンクで [インストールと更新](installation.md#nix-package) を試す。上書き前に agent を停止し、切替後は新しいストアの agent が起動することを確認する。
+- [ ] 実機認証は下記 §2 と同様に、最後のコマンドの `--simulate-touchid` を `--helper "$PWD/result/bin/mbw-se-helper"` に替えて別途確認する。手動ビルド版の合格とは区別する。
 
 ## 2. Secure Enclave / Touch ID 実機
 

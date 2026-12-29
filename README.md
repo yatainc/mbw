@@ -8,6 +8,17 @@ A Bitwarden CLI and SSH agent for Apple Silicon Macs, written in MoonBit. Read a
 
 > **Upgrading from the old CryptoTokenKit helper?** Before replacing any binaries, run `mbw touchid disable` with the old CLI, agent and helper. The new helper cannot remove the old identity. Then stop the on-demand agent with `mbw stop-agent` or unload the LaunchAgent with `launchctl bootout` as shown in [migration](docs/installation.md#upgrade-or-remove). Otherwise `KeepAlive` will restart it.
 
+## Build with Nix
+
+From a trusted checkout on an Apple Silicon Mac:
+
+```sh
+nix build
+./result/bin/mbw version
+```
+
+The package includes the CLI, agent and Secure Enclave helper. See [installation and updates](docs/installation.md#nix-package) to keep them together and on your `PATH`.
+
 ## First use
 
 After [building and installing the CLI and agent](docs/installation.md), set your server and account. Use a test account while evaluating mbw.

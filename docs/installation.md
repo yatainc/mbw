@@ -1,10 +1,27 @@
 # Install mbw on an Apple Silicon Mac
 
-mbw is pre-alpha. Use a dedicated test account and a trusted checkout. You need Nix with flakes and the Xcode Command Line Tools (`git`, `swiftc`, Apple OpenSSH). The flake provides a development shell, not an installable `nix build` package. Full Xcode, a Developer ID and a provisioning profile are not required for the locally built helper.
+mbw is pre-alpha. Use a dedicated test account and a trusted checkout. Use Nix with flakes, Git and Apple OpenSSH. The Nix package includes a helper built with Nix's Swift compiler. The manual build below uses Apple's Command Line Tools. Neither needs full Xcode, a Developer ID or a provisioning profile.
 
 **Already enrolled with an old version?** Read [upgrade or remove](#upgrade-or-remove) before replacing anything.
 
-## Build from source
+## Nix package
+
+From the repository root, `nix build` creates `result/bin/{mbw,mbw-agent,mbw-se-helper}`. Try `./result/bin/mbw version` or `nix run . -- version`. There is no preliminary `moon update`. The first build downloads the pinned toolchains and dependencies. Keep Nix installed: these binaries refer to companion executables in the Nix store and are not a portable bundle.
+
+To install without changing `/usr/local/bin` or your default Nix profile, choose a dedicated output link:
+
+```sh
+mkdir -p "$HOME/.local/opt"
+nix build --out-link "$HOME/.local/opt/mbw"
+export PATH="$HOME/.local/opt/mbw/bin:$PATH"
+mbw version
+```
+
+Keep the link to prevent garbage collection and add the `PATH` change to your shell startup file. Unset `MBW_AGENT` and `MBW_SE_HELPER` if previously set. The CLI starts its own packaged agent, which uses the matching helper. Stop any earlier agent first: an existing control socket takes precedence. For launchd, replace `/usr/local/bin/mbw-agent` in a **copy** of the template with the absolute path to the agent through this link; do not use `$HOME` literally or a version-specific store path. See [first use](../README.md#first-use).
+
+To update, follow [upgrade or remove](#upgrade-or-remove), build from the new trusted checkout with the same `--out-link`, then restart the agent. To uninstall after unenrolling and stopping, remove the output link and your PATH change, not the store directory.
+
+## Manual build from source
 
 From the repository root:
 
@@ -28,7 +45,7 @@ mbw version
 
 This still uses your normal configuration directory. If you have an existing setup, use the [isolated test harness](release-checklist.md) instead. Do not point these environment variables at untrusted executables.
 
-## Install the binaries
+## Install manually built binaries
 
 For persistent use, install into a trusted directory. The following assumes you have permission to install in `/usr/local/bin`. Do not run the agent as root. Use a fresh shell if you set the trial overrides.
 
@@ -40,7 +57,7 @@ install -m 755 "$build/mbw-agent/mbw-agent.exe" /usr/local/bin/mbw-agent
 install -m 755 mbw-se-helper /usr/local/bin/mbw-se-helper
 ```
 
-The CLI starts `/usr/local/bin/mbw-agent` on demand for login or unlock. The agent looks for the helper in `/usr/local/bin` and `/opt/homebrew/bin`. `MBW_AGENT` and `MBW_SE_HELPER` are absolute-path overrides, not signature checks. See [first use](../README.md#first-use) to configure your account.
+The manually built CLI starts `/usr/local/bin/mbw-agent` on demand for login or unlock. The agent looks for the helper in `/usr/local/bin` and `/opt/homebrew/bin`. `MBW_AGENT` and `MBW_SE_HELPER` are absolute-path overrides, not signature checks. See [first use](../README.md#first-use) to configure your account.
 
 ## Configuration
 
@@ -70,7 +87,7 @@ For a private CA, set `MBW_CA_FILE` to a trusted PEM file in the **agent's** env
 
 ## Optional LaunchAgent
 
-Use only one startup method per socket. Stop any on-demand agent first. Inspect the [template](../cmd/mbw-se-helper/assets/com.mbw.agent.plist) and confirm its absolute executable path. From the repository root, in a logged-in GUI session:
+Use only one startup method per socket. Stop any on-demand agent first. Inspect the [template](../cmd/mbw-se-helper/assets/com.mbw.agent.plist). The commands below assume a manual installation. For Nix, install your edited copy instead. From the repository root, in a logged-in GUI session:
 
 ```sh
 mkdir -p "$HOME/Library/LaunchAgents"
