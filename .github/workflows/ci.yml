@@ -55,12 +55,17 @@ jobs:
           nix develop -c moon run --target native host/protocol_check.mbtx
           nix develop -c moon run --target native host/sign_verify.mbtx
 
+      - name: Build the native Nix package
+        run: |
+          nix build --print-build-logs
+          nix develop -c moon run --target native host/smoke.mbtx -- --bin-dir "$PWD/result/bin"
+
       - name: Wasm tests and Vaultwarden transcript
         if: runner.os == 'Linux'
         run: |
           nix develop -c moon test --deny-warn
           nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --simulate-touchid --rbw
-          nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --totp --simulate-touchid
+          nix develop -c moon run --release --target native host/vault_cli_e2e.mbtx -- --bin-dir "$PWD/result/bin" --tls --totp --simulate-touchid
 
       # Hosted macOS runners cannot test hardware Touch ID.
       - name: Swift helper and LaunchAgent template
@@ -68,6 +73,7 @@ jobs:
         run: |
           swiftc -warnings-as-errors -O -o /tmp/mbw-se-helper cmd/mbw-se-helper/main.swift
           nix develop -c moon run --target native host/validate_plist.mbtx
+          nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- "$PWD/result/bin/mbw-se-helper" --noninteractive
           nix develop -c moon run --target native host/se_helper_roundtrip.mbtx -- /tmp/mbw-se-helper --noninteractive
           tar -C /tmp -czf "$RUNNER_TEMP/mbw-se-helper.tar.gz" mbw-se-helper
           (cd "$RUNNER_TEMP" && shasum -a 256 mbw-se-helper.tar.gz > mbw-se-helper.sha256)

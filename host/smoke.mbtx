@@ -3,14 +3,25 @@ import {
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
+  "moonbitlang/core/env",
 }
 ----
 
 ///|
 /// Run both native binaries with an isolated HOME and no server or credentials.
 async fn main {
-  let build = "./_build/native/debug/build/cmd"
-  let agent = build + "/mbw-agent/mbw-agent.exe"
+  let args = @env.args()[1:]
+  let (binary, agent) = match args {
+    [] => {
+      let build = "./_build/native/debug/build/cmd"
+      (build + "/mbw/mbw.exe", build + "/mbw-agent/mbw-agent.exe")
+    }
+    ["--bin-dir", dir] if !dir.is_empty() => {
+      let bin = @fs.realpath(dir)
+      (bin + "/mbw", bin + "/mbw-agent")
+    }
+    _ => fail("usage: smoke.mbtx [--bin-dir <path>]")
+  }
   let tmp = @process.run(
     "mktemp",
     ["-d", "/tmp/mbw-smoke-XXXXXXXX"],
@@ -37,7 +48,6 @@ async fn main {
     assert_eq(result.exit_code, exit)
     result.stdout_text()
   }
-  let binary = build + "/mbw/mbw.exe"
   async fn cli(args : Array[String]) -> String {
     invoke(binary, args, 0)
   }
@@ -104,6 +114,26 @@ async fn main {
   assert_true(
     cli(["config", "show"]).contains("socket_path: " + dir + "/agent.sock"),
   )
+  if !args.is_empty() {
+    // The packaged CLI must start its companion without PATH or MBW_AGENT.
+    // Use a closed loopback port and a synthetic password, never a real account.
+    ignore(cli(["config", "set", "base_url", "http://127.0.0.1:1"]))
+    let login = @process.run(
+      binary,
+      ["login"],
+      inherit_env=false,
+      extra_env={ "HOME": home, "MBW_PASSWORD": "fixture" },
+      stdin=@process.Empty,
+      stdout=@process.Collect,
+      stderr=@process.Discard,
+    )
+    let status = cli(["status"]) catch { _ => "" }
+    assert_eq(cli(["stop-agent"]), "agent stopped\n")
+    assert_true(status.has_prefix("locked; server: not logged in"))
+    assert_eq(login.exit_code, 1)
+    assert_true(login.stdout_text().has_prefix("ERROR login: prelogin failed"))
+    println("smoke: OK — packaged CLI auto-started an agent without overrides")
+  }
   println(
     "smoke: OK — version, startup errors, socket selection and immediate restart",
   )

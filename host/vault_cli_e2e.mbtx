@@ -526,6 +526,7 @@ async fn register(
 
 ///|
 struct Options {
+  bin_dir : String?
   docker : Bool
   totp : Bool
   tls : Bool
@@ -538,13 +539,14 @@ struct Options {
 ///|
 fn usage() -> Unit {
   println(
-    "usage: moon run --target native host/vault_cli_e2e.mbtx -- [--docker] [--tls] [--totp [--simulate-touchid] | [--launchd] [--rbw] [--simulate-touchid | --helper <path>]]",
+    "usage: moon run --target native host/vault_cli_e2e.mbtx -- [--bin-dir <path>] [--docker] [--tls] [--totp [--simulate-touchid] | [--launchd] [--rbw] [--simulate-touchid | --helper <path>]]",
   )
 }
 
 ///|
 fn options(args : ArrayView[String]) -> Options raise {
   let flags = Set([])
+  let mut bin_dir = None
   let mut helper = None
   for left = args {
     match left {
@@ -565,6 +567,10 @@ fn options(args : ArrayView[String]) -> Options raise {
         flags.add(flag)
         continue rest
       }
+      ["--bin-dir", path, .. rest] if bin_dir is None && !path.is_empty() => {
+        bin_dir = Some(path)
+        continue rest
+      }
       ["--helper", path, .. rest] => {
         helper = Some(path)
         continue rest
@@ -576,6 +582,7 @@ fn options(args : ArrayView[String]) -> Options raise {
     }
   }
   let opts = {
+    bin_dir,
     docker: flags.contains("--docker"),
     totp: flags.contains("--totp"),
     tls: flags.contains("--tls"),
@@ -918,6 +925,17 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
   if !apple && (opts.launchd || opts.helper is Some(_)) {
     fail("--launchd and --helper require macOS")
   }
+  let (cli, program) = match opts.bin_dir {
+    Some(dir) => {
+      let bin = @fs.realpath(dir)
+      println("Testing installed binaries in \{bin}")
+      (@fs.realpath(bin + "/mbw"), @fs.realpath(bin + "/mbw-agent"))
+    }
+    None => {
+      run_quiet("moon", ["build", "cmd/mbw", "cmd/mbw-agent", "--target", "native"])
+      (@fs.realpath(BUILD + "/mbw/mbw.exe"), @fs.realpath(BUILD + "/mbw-agent/mbw-agent.exe"))
+    }
+  }
   let keygen = host_tool("ssh-keygen")
   let ca = if opts.tls { Some(certificates(work)) } else { None }
   let server = start_vault(group, work, opts.docker, ca, totp=opts.totp)
@@ -956,8 +974,8 @@ async fn check(group : @async.TaskGroup, work : String, opts : Options) -> Unit 
     trusted["MBW_CA_FILE"] = path
   }
   let agent : Agent = {
-    program: @fs.realpath(BUILD + "/mbw-agent/mbw-agent.exe"),
-    cli: @fs.realpath(BUILD + "/mbw/mbw.exe"),
+    program,
+    cli,
     config,
     ssh,
     control,
@@ -2148,7 +2166,6 @@ async fn check_restart(agent : Agent, job : String, work : String) -> Unit {
 ///|
 async fn main {
   let opts = options(@env.args()[1:])
-  run_quiet("moon", ["build", "cmd/mbw", "cmd/mbw-agent", "--target", "native"])
   let work = run("mktemp", ["-d", "/tmp/mbwe2e-XXXXXXXX"])
   defer @fs.remove(work, recursive=true, allow_missing=true)
   @async.with_task_group(group => check(group, work, opts))
