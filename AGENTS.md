@@ -57,7 +57,7 @@ moon info --target native         # §6 のライブラリ API を確認
   比較する。rbw がオラクルとなる場面は隔離したテスト vault で bit-for-bit 比較し、鍵を表示しない。
 - quickcheck はコーデック往復などに使う(`moonbitlang/core/quickcheck`)
 - 書き込み時の履歴日時は既存の推移依存 moondate@0.2.1 を直接使用する（UTC ISO 8601）。
-- 依存の追加・バージョン変更は AGENTS.md この節に記録する
+- 依存の追加・バージョン変更は AGENTS.md この節に記録する。`flake.nix` の Mooncakes アーカイブ（推移依存を含む）のバージョンと SHA-256 も更新し、`nix build` で検証する。
 - 書き込み対象の選択には moonurl@0.3.1（WHATWG URL 解析）と moonucd@0.2.1（Unicode 小文字変換）を使う。
 
 ## 4. 受け入れ条件と検証状況
@@ -82,7 +82,7 @@ ID は初期計画との対応用。検証手順と実施済み・未実施の�
 | P1.11 | デーモン状態機械 + control socket | ローカルソケット + モック時計 |
 | P1.12 | ポリシー・承認・監査 | 鍵×操作の判定と監査結果をテスト。現在は承認要求を拒否し、監査はメモリ内。承認キューは未実装 |
 | P1.13 | Secure Enclave ヘルパーと v2 登録 | 不正入力・スコープ・改変の拒否、永続化失敗、再起動・失効、実機で両認証方式を検証 |
-| P1.14 | Nix パッケージと Darwin 分岐 | devShell は提供済み。パッケージのビルド・wrap 検証は未完了 |
+| P1.14 | Nix パッケージと Darwin 分岐 | `nix build`。Darwin は CLI・agent・Swift ヘルパーをストアの絶対パスで関連付け、Linux は CLI・agent と OpenSSL の実行時探索パスを設定。配布版の検証手順はリリース前チェックリストを参照 |
 
 ### Phase P2L — ローカル e2e(Vaultwarden バイナリ。実アカウント不要)
 
