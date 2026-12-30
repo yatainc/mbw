@@ -22,7 +22,7 @@ jobs:
             echo '::error::Remove local Vaultwarden data from the repository before publishing.'
             exit 1
           fi
-      - uses: cachix/install-nix-action@ba0dd844c9180cbf77aa72a116d6fbc515d0e87b # v27
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: Build and test
         run: |
