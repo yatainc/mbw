@@ -38,13 +38,11 @@ fn fixture() -> (KeySet, KeySet, Bytes, Bytes, String, String, String) raise {
   let org_64 = sha256_of("org-enc") + sha256_of("org-mac")
   let item_64 = sha256_of("item-enc") + sha256_of("item-mac")
   let der = unhex(RSA_PKCS8_DER)
-  // rbw stores the private key PKCS#7-padded
-  let padded = @mode.pad(16, der)
   let guard_key = encrypt(
     user_64, stretched, "000102030405060708090a0b0c0d0e0f",
   )
   let guard_private_key = encrypt(
-    padded, user_key, "101112131415161718191a1b1c1d1e1f",
+    der, user_key, "101112131415161718191a1b1c1d1e1f",
   )
   // org key: RSA-OAEP-SHA1 with the fixture public key (fixed 20-byte seed)
   let inner = @key.parse_pkcs8(der)
@@ -94,9 +92,8 @@ test "unlock: full hierarchy roundtrip" {
   // user key
   assert_eq(@hex.encode(vault.user_key.enc_key), @hex.encode(user_key.enc_key))
   assert_eq(@hex.encode(vault.user_key.mac_key), @hex.encode(user_key.mac_key))
-  // private key stays padded, exactly as rbw keeps it
-  let padded = @mode.pad(16, unhex(RSA_PKCS8_DER))
-  assert_eq(@hex.encode(vault.private_key), @hex.encode(padded))
+  // The EncString layer has already removed the CBC padding.
+  assert_true(vault.private_key == unhex(RSA_PKCS8_DER))
   // org key
   let org = vault.org_keys.get("org-1")
   assert_eq(org is Some(_), true)

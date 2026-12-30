@@ -421,7 +421,7 @@ async fn register(
     "kdfIterations": ITERATIONS,
     "keys": {
       "publicKey": @base64.encode(public.stdout_binary()),
-      "encryptedPrivateKey": enc(user_key, @mode.pad(16, pkcs8.stdout_binary())),
+      "encryptedPrivateKey": enc(user_key, pkcs8.stdout_binary()),
     },
   }
   let _ = server.request(

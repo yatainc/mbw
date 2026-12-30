@@ -10,7 +10,7 @@
 
 ///|   user_key    = decrypt(profile.key, stretched)           — 64B
 
-///|   private_key = decrypt(profile.privateKey, user_key)     — PKCS#7-padded PKCS#8
+///|   private_key = decrypt(profile.privateKey, user_key)     — PKCS#8 DER
 
 ///|   org_key     = RSA-OAEP(org.key, private_key)            — 64B
 
@@ -89,10 +89,8 @@ pub fn unwrap_user_key(
   keyset_from_bytes(data)
 }
 
-///| Decrypt the profile's `PrivateKey` — returns the PKCS#7-padded PKCS#8
-
 ///|
-/// DER blob, exactly as rbw keeps it (unpadding happens at use).
+/// Decrypt the profile's `PrivateKey` to PKCS#8 DER. EncString removes CBC padding.
 pub fn unwrap_private_key(
   user_key : KeySet,
   protected_private_key : String,
@@ -102,16 +100,11 @@ pub fn unwrap_private_key(
 }
 
 ///|
-/// RSA-OAEP-decrypt an organization key with the padded private key blob.
+/// RSA-OAEP-decrypt an organization key with the profile's PKCS#8 DER.
 pub fn unwrap_org_key(
-  private_key_padded : Bytes,
+  der : Bytes,
   protected_org_key : String,
 ) -> KeySet raise VaultError {
-  // rbw strips the PKCS#7 padding right before parsing the key
-  // (cipherstring.rs decrypt_locked_asymmetric).
-  let der = @mode.unpad(16, private_key_padded) catch {
-    _ => raise Malformed("bad private key padding")
-  }
   let cs = parse_cs(protected_org_key)
   let data = cs.decrypt_asymmetric(der) catch {
     _ => raise Malformed("failed to decrypt organization key")
@@ -135,7 +128,7 @@ pub fn unwrap_item_key(
 /// The complete unlocked key material.
 pub(all) struct VaultKeys {
   user_key : KeySet
-  /// PKCS#7-padded PKCS#8 RSA private key; unpad before use.
+  /// PKCS#8 RSA private key in DER form.
   private_key : Bytes
   org_keys : Map[String, KeySet]
 }

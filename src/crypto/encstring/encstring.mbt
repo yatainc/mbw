@@ -201,16 +201,8 @@ pub fn random_iv() -> Bytes raise @moonseed.Unavailable {
   @moonseed.bytes(16, @system.source)
 }
 
-///| Decrypt a type 4/6 EncString with an organization private key.
-
-///| `private_key_pkcs8_der` is the PKCS#8 DER of the RSA private key.
-
-///| In Bitwarden the profile's privateKey field (itself a symmetric
-
-///| EncString) decrypts to a PKCS#7-padded blob; that unpadding belongs to
-
 ///|
-/// the vault key-hierarchy layer, not here.
+/// Decrypt a type 4/6 EncString with the profile's PKCS#8 RSA private key.
 pub fn EncString::decrypt_asymmetric(
   self : EncString,
   private_key_pkcs8_der : Bytes,

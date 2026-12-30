@@ -127,7 +127,7 @@ host/            検証(MoonBit .mbtx スクリプト):  verify loop・fixture �
 ```
 
 - 上位から下位へ依存し、bitwarden ↔ ssh は相互禁止。core は全層可。製品から host を参照しない。
-- mooncrypt の直接依存は原則 crypto と ssh/keys のみ。現存する例外は vault の unpad、daemon のメモリ封印と項目 TOTP。テスト用オラクルと区別し、これ以上例外を増やさない。
+- mooncrypt の直接依存は原則 crypto と ssh/keys のみ。現存する例外は daemon のメモリ封印と項目 TOTP。テスト用オラクルと区別し、これ以上例外を増やさない。
 - 白箱テストは `<名前>_tests.mbt`（通常パッケージ）または `_wbtest.mbt`（テスト専用）、黒箱は `_test.mbt`。テスト専用ヘルパーを公開しない。
 - `src/` のライブラリのみ `pkg.generated.mbti` をコミット。`moon info --target native` 後、native 専用の UDS は `_build/native/debug/check/src/ssh/uds/uds.mbti` からコピーし、全ライブラリを CI で照合。実行ファイルの `cmd/`・`host/` は対象外。
 
