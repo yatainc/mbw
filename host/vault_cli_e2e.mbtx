@@ -303,13 +303,19 @@ async fn start_vault(
       None => @tls.SystemRoot
     },
   }
-  wait_for(
-    () => {
-      let _ = server.request(Get, "/alive")
-      Some(())
-    },
-    "Vaultwarden /alive",
-  )
+  // Docker can publish its port before Rocket starts. Direct launches have
+  // already reported a bound listener; surface TLS errors instead of retrying.
+  if docker {
+    wait_for(
+      () => {
+        let _ = server.request(Get, "/alive")
+        Some(())
+      },
+      "Vaultwarden /alive",
+    )
+  } else {
+    ignore(server.request(Get, "/alive"))
+  }
   server
 }
 

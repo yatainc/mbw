@@ -200,6 +200,9 @@
       devShells.${system}.default = pkgs.mkShell {
         env = {
           MOON_TOOLCHAIN_ROOT = "${moonHome}";
+          # The native E2E client also dlopens libssl before starting mbw-agent.
+          # Embed the path in dev builds, not in the packaged agent's environment.
+          NIX_LDFLAGS = "-rpath ${pkgs.lib.getLib pkgs.openssl}/lib";
         };
         packages = [ moonHome ] ++ (with pkgs; [
           git
